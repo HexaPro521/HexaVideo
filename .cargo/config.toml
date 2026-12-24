@@ -4,3 +4,7 @@ HEXAVIDEO_DATA = { value = "target/data", relative = true }
 
 [target.wasm32-unknown-unknown]
 rustflags = ["-C", "target-feature=+simd128"]
+
+# Runs on PCs without the Visual C++ runtime.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
