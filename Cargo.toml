@@ -1,0 +1,53 @@
+[package]
+name = "hexavideo"
+version = "0.1.0"
+edition = "2024"
+description = "HexaVideo - a non-linear video editor for Windows, the web and Android"
+
+[dependencies]
+cosmic-text = "0.19"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rayon = "1"
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+anyhow = "1"
+web-time = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+eframe = "0.38"
+cpal = "0.18"
+rfd = "0.18"
+memmap2 = "0.9"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+log = "0.4"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Document", "Element", "HtmlCanvasElement", "Window"] }
+
+# Size matters for something that is downloaded.
+[profile.web]
+inherits = "release"
+incremental = true
+codegen-units = 16
+opt-level = 3
+panic = "abort"
+debug = false
+strip = "debuginfo"
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package.hexavideo]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 3
+[profile.release]
+incremental = true
+codegen-units = 16
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+egui_kittest = { version = "0.38", features = ["wgpu", "snapshot", "eframe"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }

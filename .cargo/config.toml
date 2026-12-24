@@ -1,0 +1,6 @@
+# Keeps `cargo run` and `cargo test` away from the installed app's settings and cache.
+[env]
+HEXAVIDEO_DATA = { value = "target/data", relative = true }
+
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]

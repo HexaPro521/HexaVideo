@@ -1,0 +1,34 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'app.hexavideo'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'app.hexavideo'
+        minSdk 29
+        targetSdk 36
+        versionCode 1
+        versionName '0.1.0'
+    }
+    // The editor itself: built by `node web/build.mjs`.
+    sourceSets.main.assets.srcDirs = ['../../web/dist']
+    buildTypes {
+        release {
+            minifyEnabled false
+            // Good for installing by hand. A store needs a key of your own.
+            signingConfig signingConfigs.debug
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.named('preBuild') {
+    doFirst {
+        if (!file('../../web/dist/index.html').exists()) {
+            throw new GradleException('Build the web version first: node web/build.mjs')
+        }
+    }
+}
