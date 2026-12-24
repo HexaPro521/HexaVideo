@@ -170,7 +170,7 @@ impl App {
                 egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() - 160.0).show(ui, |ui| {
                     egui::Grid::new("keys").num_columns(2).spacing([20.0, 5.0]).show(ui, |ui| {
                         for (k, what) in SHORTCUTS {
-                            ui.label(RichText::new(*k).color(theme::ACCENT));
+                            ui.label(RichText::new(platform::keys(k)).color(theme::ACCENT));
                             ui.label(*what);
                             ui.end_row();
                         }
@@ -278,7 +278,7 @@ impl App {
             }
             Dialog::Recover(f) => {
                 ui.heading("Recover your work?");
-                ui.label("HexaVideo did not close properly last time. An automatic backup of the project was found.");
+                ui.label("HexaVideo closed before the project was saved. An automatic backup was found.");
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button("Recover").clicked() {
@@ -305,7 +305,13 @@ impl App {
                 ui.heading("FFmpeg is needed");
                 ui.label("HexaVideo uses FFmpeg to read and write media, and could not find it. Install it by running this in a terminal, then press Check again:");
                 ui.add_space(4.0);
-                let cmd = "winget install Gyan.FFmpeg";
+                let cmd = if cfg!(windows) {
+                    "winget install Gyan.FFmpeg"
+                } else if cfg!(target_os = "macos") {
+                    "brew install ffmpeg"
+                } else {
+                    "sudo apt install ffmpeg"
+                };
                 ui.horizontal(|ui| {
                     ui.code(cmd);
                     if ui.small_button("Copy").clicked() {
@@ -391,7 +397,7 @@ impl App {
                 }
                 ui.label("Encoder");
                 let combo = egui::ComboBox::from_id_salt("hw").width(combo_w).selected_text(e.hw.label()).show_ui(ui, |ui| {
-                    for h in [Hw::Software, Hw::Nvenc, Hw::Amf, Hw::Qsv] {
+                    for h in [Hw::Software].into_iter().chain(Hw::HARDWARE.iter().copied()) {
                         if h == Hw::Software || self.hardware.contains(&(h, e.format)) {
                             ui.selectable_value(&mut e.hw, h, h.label());
                         }

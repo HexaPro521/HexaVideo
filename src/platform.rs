@@ -108,11 +108,28 @@ pub fn save(path: &Path, data: &[u8]) -> std::io::Result<()> {
 /// Open a file or folder with the system's own program.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn reveal(path: &Path, select: bool) {
-    let mut c = std::process::Command::new("explorer");
-    if select {
-        c.arg("/select,");
+    use std::process::Command;
+    let c = if cfg!(windows) {
+        let mut c = Command::new("explorer");
+        if select {
+            c.arg("/select,");
+        }
+        c.arg(path).spawn()
+    } else if cfg!(target_os = "macos") {
+        let mut c = Command::new("open");
+        if select {
+            c.arg("-R");
+        }
+        c.arg(path).spawn()
+    } else {
+        // There is no common way to select a file, so show its folder.
+        let folder = path.parent().filter(|_| select).unwrap_or(path);
+        Command::new("xdg-open").arg(folder).spawn()
+    };
+    // Collect the finished process, or it lingers on Unix.
+    if let Ok(mut c) = c {
+        std::thread::spawn(move || c.wait());
     }
-    let _ = c.arg(path).spawn();
 }
 #[cfg(target_arch = "wasm32")]
 pub fn reveal(_: &Path, _: bool) {}
@@ -123,4 +140,9 @@ pub fn in_app() -> bool {
     return crate::web::is_app();
     #[cfg(not(target_arch = "wasm32"))]
     false
+}
+
+/// Name of a shortcut on this system's keyboard.
+pub fn keys(s: &str) -> String {
+    if cfg!(target_os = "macos") { s.replace("Ctrl", "Cmd") } else { s.into() }
 }

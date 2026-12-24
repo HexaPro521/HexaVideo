@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=HexaVideo
+Comment=Edit videos
+Exec=hexavideo %f
+Icon=hexavideo
+Categories=AudioVideo;AudioVideoEditing;Video;
+MimeType=application/x-hexavideo;

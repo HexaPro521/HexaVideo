@@ -8,11 +8,27 @@ use std::process::{Command, Stdio};
 
 static DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 
+/// Where this system wants programs to keep their files.
+fn user_data() -> Option<PathBuf> {
+    let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(windows) {
+        var("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        Some(var("HOME")?.join("Library/Application Support"))
+    } else {
+        var("XDG_DATA_HOME").or_else(|| Some(var("HOME")?.join(".local/share")))
+    }
+}
+
+fn exe(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
 /// Per-user folder for caches, settings and autosaves (HEXAVIDEO_DATA overrides it).
 pub fn app_dir(sub: &str) -> PathBuf {
     let base = match std::env::var_os("HEXAVIDEO_DATA") {
         Some(d) => PathBuf::from(d),
-        None => std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("HexaVideo"),
+        None => user_data().unwrap_or_else(std::env::temp_dir).join("HexaVideo"),
     };
     let d = base.join(sub);
     let _ = std::fs::create_dir_all(&d);
@@ -20,7 +36,7 @@ pub fn app_dir(sub: &str) -> PathBuf {
 }
 
 fn has_tools(d: &Path) -> bool {
-    d.join("ffmpeg.exe").is_file() && d.join("ffprobe.exe").is_file()
+    d.join(exe("ffmpeg")).is_file() && d.join(exe("ffprobe")).is_file()
 }
 
 /// Look beside our exe, in the user's saved choice, on PATH, then in the usual places.
@@ -36,8 +52,13 @@ pub fn locate() -> bool {
     if let Some(p) = std::env::var_os("PATH") {
         c.extend(std::env::split_paths(&p));
     }
-    c.push(r"C:\ffmpeg\bin".into());
-    c.push(r"C:\Program Files\ffmpeg\bin".into());
+    // Programs started from the Finder or a dock don't get the shell's PATH.
+    let usual: &[&str] = if cfg!(windows) {
+        &[r"C:\ffmpeg\bin", r"C:\Program Files\ffmpeg\bin"]
+    } else {
+        &["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin", "/home/linuxbrew/.linuxbrew/bin", "/snap/bin"]
+    };
+    c.extend(usual.iter().map(PathBuf::from));
     let hit = c.into_iter().find(|d| d.is_absolute() && has_tools(d));
     let ok = hit.is_some();
     *DIR.write() = hit;
@@ -53,11 +74,11 @@ pub fn set_dir(d: &Path) -> bool {
 }
 
 fn tool(name: &str) -> Command {
-    let exe = match &*DIR.read() {
-        Some(d) => d.join(name),
-        None => name.into(),
+    let path = match &*DIR.read() {
+        Some(d) => d.join(exe(name)),
+        None => exe(name).into(),
     };
-    let mut c = Command::new(exe);
+    let mut c = Command::new(path);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -68,7 +89,7 @@ fn tool(name: &str) -> Command {
 }
 
 pub fn ffmpeg() -> Command {
-    let mut c = tool("ffmpeg.exe");
+    let mut c = tool("ffmpeg");
     c.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
     c
 }
@@ -94,7 +115,7 @@ fn ratio(s: &str) -> Option<(u32, u32)> {
 }
 
 pub fn probe(path: &Path) -> Result<Media> {
-    let mut c = tool("ffprobe.exe");
+    let mut c = tool("ffprobe");
     c.args(["-v", "error", "-print_format", "json", "-show_streams", "-show_format"]).arg(path);
     let j: serde_json::Value = serde_json::from_slice(&run(c)?)?;
     let none = vec![];
@@ -173,7 +194,7 @@ pub fn probe(path: &Path) -> Result<Media> {
     }
     if duration <= 0.0 {
         // Streams without a duration header (some recordings): measure by demuxing.
-        let mut c = tool("ffprobe.exe");
+        let mut c = tool("ffprobe");
         c.args(["-v", "error", "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0"]).arg(path);
         let out = String::from_utf8_lossy(&run(c)?).into_owned();
         duration = out
@@ -193,7 +214,7 @@ pub fn probe(path: &Path) -> Result<Media> {
 
 /// Channel count of the first audio stream.
 pub fn audio_channels(path: &Path) -> Option<u32> {
-    let mut c = tool("ffprobe.exe");
+    let mut c = tool("ffprobe");
     c.args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels", "-of", "csv=p=0"]).arg(path);
     String::from_utf8_lossy(&run(c).ok()?).lines().next()?.trim_end_matches(',').trim().parse().ok()
 }

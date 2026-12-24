@@ -100,15 +100,20 @@ pub enum Hw {
     Nvenc,
     Amf,
     Qsv,
+    VideoToolbox,
 }
 
 impl Hw {
+    /// Encoders that can exist on this system.
+    pub const HARDWARE: &'static [Hw] =
+        if cfg!(target_os = "macos") { &[Hw::VideoToolbox] } else { &[Hw::Nvenc, Hw::Amf, Hw::Qsv] };
     pub fn label(self) -> &'static str {
         match self {
             Hw::Software => "CPU (best quality)",
             Hw::Nvenc => "NVIDIA NVENC (fast)",
             Hw::Amf => "AMD AMF (fast)",
             Hw::Qsv => "Intel Quick Sync (fast)",
+            Hw::VideoToolbox => "Apple hardware (fast)",
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -126,6 +131,8 @@ impl Hw {
             (Hw::Qsv, Format::H264) => "h264_qsv",
             (Hw::Qsv, Format::Hevc) => "hevc_qsv",
             (Hw::Qsv, Format::Av1) => "av1_qsv",
+            (Hw::VideoToolbox, Format::H264) => "h264_videotoolbox",
+            (Hw::VideoToolbox, Format::Hevc) => "hevc_videotoolbox",
             _ => return None,
         })
     }

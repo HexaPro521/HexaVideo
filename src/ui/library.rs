@@ -125,7 +125,7 @@ impl App {
 
     fn media_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if ui.button("+ Import").on_hover_text("Ctrl+I, or drop files anywhere").clicked() {
+            if ui.button("+ Import").on_hover_text(platform::keys("Ctrl+I, or drop files anywhere")).clicked() {
                 self.import_dialog();
             }
             let search = egui::TextEdit::singleline(&mut self.library.filter).hint_text("Search");
@@ -213,7 +213,7 @@ impl App {
                     b(ui, m.kind == MediaKind::Video, "Match project to this clip", 4);
                     b(ui, true, "Relink file...", 5);
                     if !WEB {
-                        b(ui, !lost, "Show in Explorer", 6);
+                        b(ui, !lost, if cfg!(target_os = "macos") { "Show in Finder" } else if cfg!(windows) { "Show in Explorer" } else { "Show in folder" }, 6);
                     }
                     ui.separator();
                     b(ui, true, "Remove from project", 7);
@@ -259,7 +259,7 @@ impl App {
                 }
                 self.p.media.retain(|m| m.id != id);
                 if used > 0 {
-                    self.say(format!("Removed {} and {used} clips that used it. Ctrl+Z brings them back.", m.name));
+                    self.say(format!("Removed {} and {used} clips that used it. {} brings them back.", m.name, platform::keys("Ctrl+Z")));
                 }
             }
         }

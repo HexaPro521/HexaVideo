@@ -272,7 +272,7 @@ impl App {
                 let mut z = self.view.zoom.ln();
                 ui.spacing_mut().slider_width = 130.0;
                 let s = egui::Slider::new(&mut z, (0.01f32).ln()..=(40f32).ln()).show_value(false);
-                if named(ui.add(s), "Zoom").on_hover_text("Zoom (Ctrl+wheel)").changed() {
+                if named(ui.add(s), "Zoom").on_hover_text(platform::keys("Zoom (Ctrl+wheel)")).changed() {
                     self.view.zoom_by(z.exp() / self.view.zoom, self.playhead);
                 }
                 ui.label(RichText::new("Zoom").color(theme::DIM));

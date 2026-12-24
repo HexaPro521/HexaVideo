@@ -1,0 +1,83 @@
+# Builds and tests the Linux and macOS versions. Started by hand, because
+# private repositories have limited minutes and macOS ones count ten times:
+#   gh workflow run build.yml -f linux=true -f macos=true
+name: build
+on:
+  workflow_dispatch:
+    inputs:
+      linux: { type: boolean, default: true }
+      macos: { type: boolean, default: true }
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
+jobs:
+  linux:
+    if: inputs.linux
+    runs-on: ubuntu-22.04 # old enough that the program runs on most systems
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: linux-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: linux-
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy ffmpeg libasound2-dev pkg-config mesa-vulkan-drivers xvfb imagemagick
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --no-fail-fast
+      - run: RUSTFLAGS="--remap-path-prefix=$HOME=~" cargo build --release
+      - run: sh packaging/linux.sh
+      - name: Install the package and open the window
+        run: |
+          sudo apt-get install -qy ./dist/*.deb
+          Xvfb :9 -screen 0 1400x860x24 & sleep 2
+          DISPLAY=:9 hexavideo & p=$!
+          sleep 12
+          DISPLAY=:9 import -window root target/shots/window.png
+          kill -0 $p
+          kill $p
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: linux-shots, path: target/shots, retention-days: 5 }
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: dist, retention-days: 5 }
+  macos:
+    if: inputs.macos
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: macos-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: macos-
+      - run: brew install ffmpeg
+      - run: rustup update stable --no-self-update && rustup default stable && rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - run: cargo test --no-fail-fast
+      - run: RUSTFLAGS="--remap-path-prefix=$HOME=~" cargo build --release --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - run: sh packaging/macos.sh
+      - name: Open the app
+        run: |
+          mkdir -p target/shots target/smoke
+          ditto -x -k dist/*.zip target/smoke
+          codesign --verify --strict target/smoke/HexaVideo.app
+          lipo -archs target/smoke/HexaVideo.app/Contents/MacOS/hexavideo
+          open target/smoke/HexaVideo.app
+          sleep 12
+          screencapture -x target/shots/window.png || true
+          pgrep -x hexavideo
+          pkill -x hexavideo
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: macos-shots, path: target/shots, retention-days: 5 }
+      - uses: actions/upload-artifact@v4
+        with: { name: macos, path: dist, retention-days: 5 }

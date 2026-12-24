@@ -18,10 +18,11 @@ pub fn formats() -> Vec<Format> {
 /// Try a tiny encode with each hardware encoder; drivers decide what works.
 pub fn detect_hardware() -> Vec<(Hw, Format)> {
     let mut v = vec![];
-    for hw in [Hw::Nvenc, Hw::Amf, Hw::Qsv] {
+    for &hw in Hw::HARDWARE {
         for f in [Format::H264, Format::Hevc, Format::Av1] {
+            let Some(encoder) = hw.encoder(f) else { continue };
             let mut c = ffmpeg::ffmpeg();
-            c.args(["-f", "lavfi", "-i", "color=black:s=640x360:r=30:d=0.2", "-c:v", hw.encoder(f).unwrap()]);
+            c.args(["-f", "lavfi", "-i", "color=black:s=640x360:r=30:d=0.2", "-c:v", encoder]);
             c.args(["-f", "null", "-"]);
             if ffmpeg::run(c).is_ok() {
                 v.push((hw, f));
@@ -33,7 +34,7 @@ pub fn detect_hardware() -> Vec<(Hw, Format)> {
     v
 }
 
-fn video_args(s: &Settings) -> Result<Vec<String>> {
+fn video_args(s: &Settings, fps: f64) -> Result<Vec<String>> {
     let q = s.quality.clamp(0.0, 100.0);
     let map = |worst: f32, best: f32| format!("{:.0}", worst + (best - worst) * q / 100.0);
     let a = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
@@ -58,6 +59,12 @@ fn video_args(s: &Settings) -> Result<Vec<String>> {
                     v.extend(a(&["-rc", "cqp", "-qp_i", &qp, "-qp_p", &qp]));
                 }
                 (Hw::Qsv, _) => v.extend(a(&["-global_quality", &map(38.0, 14.0)])),
+                // A quality scale exists only on Apple's own chips; a bit rate works everywhere.
+                (Hw::VideoToolbox, f) => {
+                    let per_pixel = 0.03 * 2f64.powf(s.quality as f64 / 24.0) * if f == Format::H264 { 1.0 } else { 0.6 };
+                    let rate = (s.width as f64 * s.height as f64 * fps * per_pixel).max(2e5) as u64;
+                    v.extend(a(&["-b:v", &rate.to_string(), "-allow_sw", "1"]));
+                }
             }
             if s.format == Format::Hevc {
                 v.extend(a(&["-tag:v", "hvc1"]));
@@ -169,7 +176,7 @@ pub fn export(p: &Project, s: &Settings, pr: &Progress) -> Result<()> {
             c.args(["-vf", "scale=out_color_matrix=bt709:out_range=tv"]);
         }
     }
-    c.args(video_args(s)?);
+    c.args(video_args(s, p.fps.get())?);
     let target = if s.format == Format::PngSequence {
         let stem = s.path.file_stem().unwrap_or_default().to_string_lossy().replace('%', "%%");
         s.path.with_file_name(format!("{stem}_%05d.png"))

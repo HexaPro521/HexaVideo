@@ -256,6 +256,11 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     fn end_session(&mut self) {
         if let Some((f, auto)) = self.session.take() {
+            // Quit without the chance to ask (Cmd+Q, logging out): keep the
+            // work, and the next start offers it.
+            if self.dirty() && !self.allow_close && self.p.save(&auto).is_ok() {
+                return;
+            }
             drop(f);
             let _ = std::fs::remove_file(auto.with_extension("lock"));
             let _ = std::fs::remove_file(auto);
@@ -777,6 +782,8 @@ impl App {
     // ------------------------------------------------------------- frame
 
     fn messages(&mut self, ctx: &egui::Context) {
+        /// Encoders whose quality is good enough to be the default.
+        const FAST: Hw = if cfg!(target_os = "macos") { Hw::VideoToolbox } else { Hw::Nvenc };
         while let Ok(m) = self.jobs.msgs.try_recv() {
             match m {
                 Msg::Imported(_, Ok(mut m)) => {
@@ -825,8 +832,8 @@ impl App {
                 }
                 Msg::Proxy(_, Err(e)) => self.fail(format!("Proxy failed: {e}")),
                 Msg::Hardware(h) => {
-                    if self.export.hw == Hw::Software && h.contains(&(Hw::Nvenc, Format::H264)) {
-                        self.export.hw = Hw::Nvenc;
+                    if self.export.hw == Hw::Software && h.contains(&(FAST, Format::H264)) {
+                        self.export.hw = FAST;
                     }
                     self.hardware = h;
                 }
@@ -1029,7 +1036,7 @@ impl App {
 
     fn menu(&mut self, ui: &mut egui::Ui) {
         let item = |ui: &mut egui::Ui, name: &str, keys: &str| {
-            let r = ui.add(egui::Button::new(name).shortcut_text(RichText::new(keys).color(theme::DIM)));
+            let r = ui.add(egui::Button::new(name).shortcut_text(RichText::new(platform::keys(keys)).color(theme::DIM)));
             if r.clicked() {
                 ui.close();
             }
@@ -1187,7 +1194,7 @@ impl App {
     fn clip_menu(&mut self, ui: &mut egui::Ui) {
         let any = !self.sel.is_empty();
         let mut item = |on: bool, name: &str, keys: &str| {
-            let b = egui::Button::new(name).shortcut_text(RichText::new(keys).color(theme::DIM));
+            let b = egui::Button::new(name).shortcut_text(RichText::new(platform::keys(keys)).color(theme::DIM));
             let c = ui.add_enabled(on, b).clicked();
             if c {
                 ui.close();
