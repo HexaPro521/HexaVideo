@@ -55,7 +55,7 @@ fn frame_accuracy(rate: &str, codec: &str, name: &str) {
         // Ask for the middle of the frame, and right at its start.
         for off in [0.0, 0.5] {
             let f = pool.frame(&m, (i as f64 + off) / m.fps.get(), 320, 180).expect("frame");
-            assert_eq!(read(&f.px, 320, 180), i.min(n - 1) & 255, "{name}: {why} {i}");
+            assert_eq!(read(&f.px, 320, 180), i.min(n - 1) & 255, "{name} (starts at {}): {why} {i}", m.start);
         }
     };
     (0..40).for_each(|i| check(i, "forward"));

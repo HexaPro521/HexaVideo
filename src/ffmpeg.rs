@@ -147,6 +147,11 @@ pub fn probe(path: &Path) -> Result<Media> {
     };
     if let Some(v) = v {
         m.vstream = v["index"].as_u64().unwrap_or(0) as usize;
+        // Compressed sound can begin with samples before zero that only warm up
+        // the decoder. They must not shift the picture.
+        if m.start < 0.0 {
+            m.start = num(&v["start_time"]).unwrap_or(0.0).min(0.0);
+        }
         m.vcodec = v["codec_name"].as_str().unwrap_or("").into();
         let (mut w, mut h) = (v["width"].as_u64().unwrap_or(0) as u32, v["height"].as_u64().unwrap_or(0) as u32);
         if w == 0 || h == 0 {
