@@ -42,3 +42,7 @@ Both use the same Rust editor, compiled to WebAssembly; `web/src` holds the page
 - Website: `cd web`, `npm install`, `node build.mjs` writes `web/dist`; `node serve.mjs` shows it at http://localhost:8080. Needs the `wasm32-unknown-unknown` Rust target and `wasm-bindgen-cli` 0.2.130. Host `web/dist` anywhere that serves https.
 - Android: build the website first, then `cd android` and `./gradlew assembleRelease`. The APK is signed with the local debug key.
 - Tests: `cd web`, `node test.mjs` (Chrome, ffmpeg and the desktop release build).
+
+## Linux and macOS
+
+The desktop program is the same on Windows, Linux and macOS, and needs FFmpeg on each. `packaging/linux.sh` makes a `.tar.gz` and a `.deb`; `packaging/macos.sh` makes an app for Apple and Intel processors. GitHub builds and tests both with `gh workflow run build.yml` (add `-f macos=false` for Linux only, as macOS minutes count ten times).
