@@ -1,7 +1,7 @@
 //! Preview rendering. Only the newest request matters, so the picture may skip
 //! frames but never falls behind the sound.
 
-use crate::compose::Renderer;
+use crate::compose::{Output, Renderer};
 use crate::decode::{Draft, ScrubTable};
 use crate::model::*;
 use eframe::egui;
@@ -32,7 +32,7 @@ pub type Corners = (Id, [[f32; 2]; 4]);
 pub struct Picture {
     pub w: usize,
     pub h: usize,
-    pub px: Vec<u8>,
+    pub image: Output,
     pub boxes: Vec<Corners>,
     pub ms: f32,
 }

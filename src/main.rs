@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use eframe::egui;
+use hexavideo::compose::gpu;
 use hexavideo::export::{Format, Hw, Progress, Settings, export};
 use hexavideo::{ffmpeg, model::Project, ui::App};
 use std::path::PathBuf;
@@ -87,6 +88,7 @@ fn main() -> eframe::Result {
             .with_min_inner_size([960.0, 600.0])
             .with_maximized(true)
             .with_drag_and_drop(true),
+        wgpu_options: gpu::window_setup(),
         ..Default::default()
     };
     let open = args.first().map(PathBuf::from);
@@ -94,7 +96,11 @@ fn main() -> eframe::Result {
         "HexaVideo",
         options,
         Box::new(|cc| {
+            if let Some(w) = &cc.wgpu_render_state {
+                gpu::share(w);
+            }
             let mut app = App::new(&cc.egui_ctx, open);
+            app.window = cc.wgpu_render_state.clone();
             app.enable_autosave();
             Ok(Box::new(app))
         }),

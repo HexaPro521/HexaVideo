@@ -42,7 +42,7 @@ pub fn on_frame(id: u32, index: f64, skipped: bool, px: Vec<u8>) {
                 s.floor = s.newest;
                 s.frames.clear();
             }
-            s.frames.insert(s.newest, Arc::new(Img { w: s.w, h: s.h, px, alpha: s.alpha }));
+            s.frames.insert(s.newest, Arc::new(Img { w: s.w, h: s.h, px, alpha: s.alpha, yuv: None }));
         }
     });
     web::repaint();
@@ -58,7 +58,7 @@ pub fn on_stream_end(id: u32) {
 #[wasm_bindgen]
 pub fn on_image(path: &str, w: usize, h: usize, px: Vec<u8>) {
     let img = if w * h > 0 && px.len() == w * h * 4 {
-        Picture::Ready(Arc::new(Img { w, h, px, alpha: true }))
+        Picture::Ready(Arc::new(Img { w, h, px, alpha: true, yuv: None }))
     } else {
         Picture::Broken
     };

@@ -4,6 +4,7 @@
 use hexavideo::audio::{Mixer, RATE};
 use hexavideo::compose::Renderer;
 use hexavideo::decode::Pool;
+use hexavideo::effects::{Effect, EffectKind};
 use hexavideo::export::*;
 use hexavideo::ffmpeg;
 use hexavideo::model::*;
@@ -260,4 +261,100 @@ fn project_file_round_trip() {
     p.save(&f).unwrap();
     assert_eq!(Project::load(&f).unwrap(), p);
     let _ = std::fs::remove_dir_all(d);
+}
+
+/// The graphics card must make the same pictures as the processor.
+#[test]
+fn graphics_card_matches_processor() {
+    let Some(card) = hexavideo::compose::gpu::get().map(|g| g.name.clone()) else {
+        println!("no usable graphics card: skipped");
+        return;
+    };
+    println!("comparing with {card}");
+    let d = dir("gpu");
+    let m = make("-f|lavfi|-i|testsrc2=s=322x182:r=25:d=1|-pix_fmt|yuv420p", &d.join("a.mp4"));
+    let lut = d.join("warm.cube");
+    let mut t = String::from("LUT_3D_SIZE 5\n");
+    for i in 0..125 {
+        let v = |i: i32| i as f32 / 4.0;
+        t += &format!("{} {} {}\n", v(i % 5).powf(0.7), v(i / 5 % 5), v(i / 25) * 0.8);
+    }
+    std::fs::write(&lut, t).unwrap();
+    let mut p = Project { width: 320, height: 180, ..Default::default() };
+    p.set_fps(Fps::new(25, 1));
+    let id = add(&mut p, m);
+    p.place_media(id, None, 0, false);
+    let base = p.tracks[0].clips[0].clone();
+    let mut top = Clip::new(900, "top", ClipKind::Video { media: id }, 0, 25);
+    (top.scale, top.rotation, top.x, top.opacity) = (70.0.into(), 20.0.into(), 30.0.into(), 80.0.into());
+    top.crop[0] = 10.0.into();
+    top.flip_h = true;
+    p.overwrite(1, top.clone());
+    p.place_generated("t", ClipKind::Text(Box::default()), 0, 25);
+
+    let (mut a, mut b) = (Renderer::default(), Renderer::default());
+    b.on_cpu = true;
+    let mut compare = |p: &Project, what: &str| {
+        for (f, clear) in [(4, false), (9, true)] {
+            for (w, h) in [(320, 180), (210, 118)] {
+                let (x, y) = (a.render(p, f, w, h, clear), b.render(p, f, w, h, clear));
+                assert!(!a.on_cpu, "{what}: fell back to the processor");
+                let off = |i: usize| {
+                    // Colour means little where there is hardly any opacity.
+                    let k = if i % 4 == 3 { 255 } else { x[i / 4 * 4 + 3].min(y[i / 4 * 4 + 3]) as i32 };
+                    (x[i] as i32 - y[i] as i32).abs() * k / 255
+                };
+                let far = (0..x.len()).filter(|i| off(*i) > 2).count();
+                let worst = (0..x.len()).map(off).max().unwrap();
+                // Edges may round to the other side.
+                // These two modes jump where the picture below is fully bright or dark.
+                let some = if what.starts_with("ColorBurn") || what.starts_with("ColorDodge") { 300 } else { 2000 };
+                assert!(far <= x.len() / some, "{what} at {w}x{h}: {far} values differ, by up to {worst}");
+            }
+        }
+    };
+    compare(&p, "plain");
+    for m in Blend::ALL {
+        p.tracks[1].clips[0].blend = m;
+        compare(&p, &format!("{m:?}"));
+    }
+    p.tracks[1].clips[0].blend = Blend::Normal;
+    for k in EffectKind::ALL {
+        let mut e = Effect::new(k);
+        e.file = Some(lut.clone());
+        if k == EffectKind::Color {
+            for (i, v) in [0.5, 30.0, 20.0, -30.0, 25.0, 10.0, 30.0, 40.0, 35.0, 1.3].into_iter().enumerate() {
+                e.params[i] = v.into();
+            }
+        }
+        if k == EffectKind::Balance {
+            (0..9).for_each(|i| e.params[i] = (i as f32 * 12.0 - 50.0).into());
+        }
+        p.tracks[1].clips[0].effects = vec![e.clone()];
+        compare(&p, &format!("{k:?}"));
+        if matches!(k, EffectKind::Mask | EffectKind::Mirror) {
+            e.params[if k == EffectKind::Mask { 4 } else { 0 }] = 1.0.into();
+            p.tracks[1].clips[0].effects = vec![e.clone()];
+            compare(&p, &format!("{k:?} variant"));
+        }
+        // On everything below, through an adjustment layer.
+        p.tracks[1].clips[0].effects.clear();
+        let mut all = Clip::new(901, "all", ClipKind::Adjustment, 0, 25);
+        all.effects = vec![e];
+        all.opacity = 60.0.into();
+        let mut q = p.clone();
+        q.overwrite(1, all);
+        compare(&q, &format!("{k:?} adjustment"));
+    }
+    // Transitions, between a clip and a gradient.
+    let mut q = p.clone();
+    let mut first = base;
+    first.dur = 2;
+    q.tracks[0].clips = vec![first];
+    let grad = ClipKind::Solid { top: [200, 40, 90, 255], bottom: [10, 90, 250, 128] };
+    q.overwrite(0, Clip::new(902, "g", grad, 2, 20));
+    for kind in TransitionKind::ALL {
+        q.tracks[0].clips[1].trans_in = Some(Transition { kind, dur: 12 });
+        compare(&q, &format!("{kind:?}"));
+    }
 }

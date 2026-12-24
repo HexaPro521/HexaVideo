@@ -24,12 +24,14 @@ fn index(m: &Media, secs: f64) -> i64 {
     (secs * m.fps.get() + 1e-4).floor() as i64
 }
 
-/// RGBA8, straight alpha.
+/// RGBA8, straight alpha, unless `yuv` is set.
 pub struct Img {
     pub w: usize,
     pub h: usize,
     pub px: Vec<u8>,
     pub alpha: bool,
+    /// Planar YUV 4:2:0 with this colour matrix.
+    pub yuv: Option<&'static str>,
 }
 
 impl Drop for Img {

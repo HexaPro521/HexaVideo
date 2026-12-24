@@ -22,6 +22,8 @@ struct Source {
     /// Index of the next frame the stream will deliver.
     next: i64,
     start: i64,
+    /// What the pictures are, see `Img::yuv`.
+    yuv: Option<&'static str>,
     ended: bool,
     cache: BTreeMap<i64, Arc<Img>>,
     used: u64,
@@ -35,7 +37,7 @@ impl Drop for Source {
 }
 
 impl Source {
-    fn open(m: &Media, key: Key, start: i64) -> anyhow::Result<Self> {
+    fn open(m: &Media, key: Key, start: i64, raw: bool) -> anyhow::Result<Self> {
         let start = start.max(0);
         let mut c = ffmpeg::ffmpeg();
         let using_proxy = key.path != m.path;
@@ -77,7 +79,13 @@ impl Source {
         c.stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = c.spawn()?;
         let mut out = child.stdout.take().unwrap();
-        let (w, h, matrix) = (key.w as usize, key.h as usize, pm.matrix);
+        let (w, h) = (key.w as usize, key.h as usize);
+        let matrix = match pm.matrix.as_str() {
+            "bt601" => "bt601",
+            "bt2020" => "bt2020",
+            _ => "bt709",
+        };
+        let yuv = (planar && raw).then_some(matrix);
         let bytes = if planar { yuv::size(w, h) } else { w * h * 4 };
         let (tx, rx) = bounded(3);
         std::thread::spawn(move || {
@@ -86,8 +94,8 @@ impl Source {
                 if out.read_exact(&mut b).is_err() {
                     break;
                 }
-                let px = if planar {
-                    let px = yuv::to_rgba(&b, w, h, &matrix);
+                let px = if planar && !raw {
+                    let px = yuv::to_rgba(&b, w, h, matrix);
                     BYTES.give(b);
                     px
                 } else {
@@ -98,7 +106,7 @@ impl Source {
                 }
             }
         });
-        Ok(Self { key, child, rx, next: start, start, ended: false, cache: BTreeMap::new(), used: 0 })
+        Ok(Self { key, child, rx, next: start, start, yuv, ended: false, cache: BTreeMap::new(), used: 0 })
     }
 
     fn cache_limit(&self) -> i64 {
@@ -110,7 +118,7 @@ impl Source {
         while self.next <= idx && !self.ended {
             match self.rx.recv() {
                 Ok(px) => {
-                    let img = Img { w: self.key.w as usize, h: self.key.h as usize, px, alpha };
+                    let img = Img { w: self.key.w as usize, h: self.key.h as usize, px, alpha, yuv: self.yuv };
                     self.cache.insert(self.next, Arc::new(img));
                     self.next += 1;
                     while self.cache.len() as i64 > self.cache_limit() {
@@ -130,6 +138,8 @@ pub struct Pool {
     /// Never wait for a decoder to start; note the shortfall in `quality`.
     pub draft: bool,
     pub quality: Draft,
+    /// Hand out YUV pictures as they are, to be converted on the graphics card.
+    pub raw: bool,
     sources: Vec<Source>,
     images: HashMap<PathBuf, (u64, Arc<Img>)>,
     /// First index past the end, learned when a stream finishes.
@@ -242,7 +252,7 @@ impl Pool {
             }
             self.sources.remove(i);
         }
-        self.sources.push(Source::open(m, key, start).ok()?);
+        self.sources.push(Source::open(m, key, start, self.raw).ok()?);
         Some(self.sources.len() - 1)
     }
 
@@ -280,7 +290,7 @@ impl Pool {
             let old = self.images.iter().min_by_key(|(_, v)| v.0).map(|(k, _)| k.clone())?;
             self.images.remove(&old);
         }
-        let img = Arc::new(Img { w: w as usize, h: h as usize, px, alpha: m.alpha });
+        let img = Arc::new(Img { w: w as usize, h: h as usize, px, alpha: m.alpha, yuv: None });
         self.images.insert(m.path.clone(), (tick, img.clone()));
         Some(img)
     }

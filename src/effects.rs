@@ -403,24 +403,44 @@ pub fn apply(b: &mut Buf, e: &Effect, frame: f64, unit: f32) {
     }
 }
 
+/// Color correction with its parameters worked out.
+pub(crate) struct ColorSetup {
+    pub gain: [f32; 3],
+    pub hi: f32,
+    pub sh: f32,
+    pub contrast: f32,
+    pub inv_gamma: f32,
+    pub sat: f32,
+    pub vib: f32,
+    pub hue: bool,
+    pub m: [[f32; 3]; 3],
+}
+
+impl ColorSetup {
+    pub fn new(v: &[f32]) -> Self {
+        let gain = 2f32.powf(v[0] / 2.2);
+        let contrast = if v[1] >= 0.0 { 1.0 + v[1] / 100.0 * 1.5 } else { 1.0 + v[1] / 100.0 };
+        let (hi, sh) = (v[2] / 100.0 * 0.5, v[3] / 100.0 * 0.5);
+        let (temp, tint) = (v[4] / 100.0 * 0.2, v[5] / 100.0 * 0.15);
+        let wb = [1.0 + temp + tint * 0.5, 1.0 - tint, 1.0 - temp + tint * 0.5];
+        let (sat, vib) = (1.0 + v[6] / 100.0, v[7] / 100.0);
+        let inv_gamma = 1.0 / v[9].max(0.01);
+        let (sn, cs) = v[8].to_radians().sin_cos();
+        // Hue rotation about the grey axis, preserving luma.
+        let m = [
+            [0.213 + cs * 0.787 - sn * 0.213, 0.715 - cs * 0.715 - sn * 0.715, 0.072 - cs * 0.072 + sn * 0.928],
+            [0.213 - cs * 0.213 + sn * 0.143, 0.715 + cs * 0.285 + sn * 0.140, 0.072 - cs * 0.072 - sn * 0.283],
+            [0.213 - cs * 0.213 - sn * 0.787, 0.715 - cs * 0.715 + sn * 0.715, 0.072 + cs * 0.928 + sn * 0.072],
+        ];
+        let hue = v[8] != 0.0;
+        Self { gain: wb.map(|w| gain * w), hi, sh, contrast, inv_gamma, sat, vib, hue, m }
+    }
+}
+
 fn color(b: &mut Buf, v: &[f32]) {
-    let gain = 2f32.powf(v[0] / 2.2);
-    let contrast = if v[1] >= 0.0 { 1.0 + v[1] / 100.0 * 1.5 } else { 1.0 + v[1] / 100.0 };
-    let (hi, sh) = (v[2] / 100.0 * 0.5, v[3] / 100.0 * 0.5);
-    let (temp, tint) = (v[4] / 100.0 * 0.2, v[5] / 100.0 * 0.15);
-    let wb = [1.0 + temp + tint * 0.5, 1.0 - tint, 1.0 - temp + tint * 0.5];
-    let (sat, vib) = (1.0 + v[6] / 100.0, v[7] / 100.0);
-    let inv_gamma = 1.0 / v[9].max(0.01);
-    let (sn, cs) = v[8].to_radians().sin_cos();
-    // Hue rotation about the grey axis, preserving luma.
-    let m = [
-        [0.213 + cs * 0.787 - sn * 0.213, 0.715 - cs * 0.715 - sn * 0.715, 0.072 - cs * 0.072 + sn * 0.928],
-        [0.213 - cs * 0.213 + sn * 0.143, 0.715 + cs * 0.285 + sn * 0.140, 0.072 - cs * 0.072 - sn * 0.283],
-        [0.213 - cs * 0.213 - sn * 0.787, 0.715 - cs * 0.715 + sn * 0.715, 0.072 + cs * 0.928 + sn * 0.072],
-    ];
-    let hue = v[8] != 0.0;
+    let ColorSetup { gain, hi, sh, contrast, inv_gamma, sat, vib, hue, m } = ColorSetup::new(v);
     each(b, |p| {
-        let mut c = [p[0] * gain * wb[0], p[1] * gain * wb[1], p[2] * gain * wb[2]];
+        let mut c = [p[0] * gain[0], p[1] * gain[1], p[2] * gain[2]];
         if hi != 0.0 || sh != 0.0 {
             let l = (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]).clamp(0.0, 1.0);
             let k = 1.0 + hi * smooth(0.4, 1.0, l) + sh * (1.0 - smooth(0.0, 0.6, l));
@@ -446,13 +466,19 @@ fn color(b: &mut Buf, v: &[f32]) {
     });
 }
 
-fn chroma(b: &mut Buf, key: [u8; 3], tol: f32, soft: f32, spill: f32) {
-    let cbcr = |r: f32, g: f32, b: f32| {
-        [-0.1146 * r - 0.3854 * g + 0.5 * b, 0.5 * r - 0.4542 * g - 0.0458 * b]
-    };
+fn cbcr(r: f32, g: f32, b: f32) -> [f32; 2] {
+    [-0.1146 * r - 0.3854 * g + 0.5 * b, 0.5 * r - 0.4542 * g - 0.0458 * b]
+}
+
+/// Chroma of a key colour, and the direction it lies in.
+pub(crate) fn key_color(key: [u8; 3]) -> ([f32; 2], [f32; 2]) {
     let k = cbcr(key[0] as f32 / 255.0, key[1] as f32 / 255.0, key[2] as f32 / 255.0);
     let len = k[0].hypot(k[1]).max(1e-4);
-    let dir = [k[0] / len, k[1] / len];
+    (k, [k[0] / len, k[1] / len])
+}
+
+fn chroma(b: &mut Buf, key: [u8; 3], tol: f32, soft: f32, spill: f32) {
+    let (k, dir) = key_color(key);
     let (t, s) = (tol * 0.6, soft * 0.5 + 0.005);
     each(b, |p| {
         let c = cbcr(p[0], p[1], p[2]);
@@ -469,14 +495,16 @@ fn chroma(b: &mut Buf, key: [u8; 3], tol: f32, soft: f32, spill: f32) {
     });
 }
 
+/// Radius of each of the three box passes that make up a blur, if it shows.
+pub(crate) fn box_radius(r: f32) -> Option<f32> {
+    let sigma = (r / 2.0).max(0.2);
+    (r >= 0.3).then(|| ((12.0 * sigma * sigma / 3.0 + 1.0).sqrt() - 1.0) / 2.0)
+}
+
 /// Gaussian blur approximated by three box passes; `r` is about two sigma.
 pub fn blur(b: &mut Buf, r: f32) {
-    if r < 0.3 {
-        return;
-    }
-    let sigma = (r / 2.0).max(0.2);
+    let Some(radius) = box_radius(r) else { return };
     each(b, |p| (0..3).for_each(|c| p[c] *= p[3]));
-    let radius = ((12.0 * sigma * sigma / 3.0 + 1.0).sqrt() - 1.0) / 2.0;
     let mut tmp = Buf::new(b.h, b.w);
     // Blur rows and transpose, twice, which brings the image back upright.
     box3_transpose(&b.px, &mut tmp.px, b.w, b.h, radius);
@@ -528,10 +556,10 @@ fn box_row(a: &[Px], out: &mut [Px], radius: f32) {
 // ---------------------------------------------------------------------- LUTs
 
 pub struct Lut {
-    n: usize,
-    lo: [f32; 3],
-    hi: [f32; 3],
-    data: Vec<[f32; 3]>,
+    pub(crate) n: usize,
+    pub(crate) lo: [f32; 3],
+    pub(crate) hi: [f32; 3],
+    pub(crate) data: Vec<[f32; 3]>,
 }
 
 impl Lut {

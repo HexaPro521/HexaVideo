@@ -116,7 +116,7 @@ fn strip(m: &Media) -> anyhow::Result<(Strip, Scrub)> {
     c.args(["-vf", &format!("{fps}{}", ffmpeg::rgba_filter(m, w as u32, h as u32)), "-f", "rawvideo", "pipe:1"]);
     let data = ffmpeg::run(c)?;
     let frames: Vec<Arc<Img>> =
-        data.chunks_exact(w * h * 4).map(|p| Arc::new(Img { w, h, px: p.to_vec(), alpha: m.alpha })).collect();
+        data.chunks_exact(w * h * 4).map(|p| Arc::new(Img { w, h, px: p.to_vec(), alpha: m.alpha, yuv: None })).collect();
     arrange(frames, secs_per).ok_or_else(|| anyhow::anyhow!("no picture"))
 }
 

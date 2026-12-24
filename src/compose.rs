@@ -2,17 +2,24 @@
 //! and export both go through here, so they always agree.
 
 use crate::decode::{Img, Pool};
-use crate::effects::{self, Buf, Effect, EffectKind, Px};
+use crate::effects::{self, Buf, Effect, Px};
 use crate::mem::BYTES;
 use crate::model::*;
 use crate::text::TextRenderer;
 use rayon::prelude::*;
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod gpu;
+
 #[derive(Default)]
 pub struct Renderer {
     pub pool: Pool,
     text: TextRenderer,
+    #[cfg(not(target_arch = "wasm32"))]
+    gpu: Option<gpu::Compositor>,
+    /// Never use the graphics card.
+    pub on_cpu: bool,
     /// Corners, in project pixels, of every layer in the last picture.
     pub boxes: Vec<(Id, [[f32; 2]; 4])>,
 }
@@ -100,6 +107,66 @@ enum Src {
     Solid([u8; 4], [u8; 4]),
 }
 
+/// Where and how a layer lands on the canvas, in canvas pixels.
+struct Quad {
+    /// Centre, rotation, anchor and size of the whole picture.
+    cx: f32,
+    cy: f32,
+    sn: f32,
+    cs: f32,
+    ax: f32,
+    ay: f32,
+    dw: f32,
+    dh: f32,
+    /// Edges of the visible part, relative to the picture's centre.
+    l: f32,
+    t: f32,
+    r: f32,
+    b: f32,
+    /// Pixels it can touch: x from, x to, y from, y to.
+    area: [usize; 4],
+    flip_h: bool,
+    flip_v: bool,
+    opacity: f32,
+    blend: Blend,
+    tint: ([f32; 3], f32),
+    wipe: Option<(TransitionKind, f32)>,
+}
+
+impl Quad {
+    fn axis_aligned(&self) -> bool {
+        self.sn.abs() < 1e-5
+    }
+}
+
+enum Canvas {
+    Cpu(Buf),
+    #[cfg(not(target_arch = "wasm32"))]
+    Gpu(Box<gpu::Compositor>),
+}
+
+impl Canvas {
+    fn size(&self) -> (usize, usize) {
+        match self {
+            Canvas::Cpu(b) => (b.w, b.h),
+            #[cfg(not(target_arch = "wasm32"))]
+            Canvas::Gpu(g) => (g.w, g.h),
+        }
+    }
+}
+
+/// A rendered frame.
+pub enum Output {
+    /// RGBA8 with straight alpha.
+    Rgba(Vec<u8>),
+    /// Still being worked on by the graphics card.
+    #[cfg(not(target_arch = "wasm32"))]
+    Later(gpu::Readback),
+    /// A texture on the graphics card.
+    #[cfg(not(target_arch = "wasm32"))]
+    Screen(Arc<gpu::Screen>),
+}
+
 /// Fit scale of a picture inside the frame.
 pub fn fit(p: &Project, w: u32, h: u32) -> f32 {
     (p.width as f32 / w.max(1) as f32).min(p.height as f32 / h.max(1) as f32)
@@ -120,12 +187,65 @@ impl Renderer {
     /// Render to straight-alpha RGBA8. With `transparent` unset the background
     /// colour fills whatever the clips leave open.
     pub fn render(&mut self, p: &Project, frame: i64, w: usize, h: usize, transparent: bool) -> Vec<u8> {
-        self.pool.begin();
-        self.boxes.clear();
-        let bg = p.background.map(|c| c as f32 / 255.0);
-        let first = if transparent { [0.0; 4] } else { [bg[0], bg[1], bg[2], 1.0] };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(gpu::Done::Later(r)) = self.on_gpu(p, frame, w, h, transparent, gpu::Want::Rgba) {
+            let mut out = BYTES.take(w * h * 4);
+            if r.with(|b| out.copy_from_slice(b)).is_some() {
+                return out;
+            }
+        }
+        self.by_cpu(p, frame, w, h, transparent)
+    }
+
+    /// Like `render`, but in whatever form is fastest to get.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn start(&mut self, p: &Project, frame: i64, w: usize, h: usize, transparent: bool, want: gpu::Want) -> Output {
+        match self.on_gpu(p, frame, w, h, transparent, want) {
+            Some(gpu::Done::Later(r)) => Output::Later(r),
+            Some(gpu::Done::Screen(s)) => Output::Screen(s),
+            None => Output::Rgba(self.by_cpu(p, frame, w, h, transparent)),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_gpu(&mut self, p: &Project, frame: i64, w: usize, h: usize, clear: bool, want: gpu::Want) -> Option<gpu::Done> {
+        let card = if self.on_cpu { None } else { gpu::get() };
+        self.pool.raw = card.is_some();
+        let mut g = Box::new(self.gpu.take().or_else(|| card.map(gpu::Compositor::new)).filter(|_| card.is_some())?);
+        let errors = g.errors();
+        g.begin(w, h, backdrop(p, clear));
+        let mut canvas = Canvas::Gpu(g);
+        self.paint(&mut canvas, p, frame);
+        let Canvas::Gpu(mut g) = canvas else { return None };
+        let done = g.finish(want, errors);
+        // Too large for this card: don't try every frame.
+        self.on_cpu = done.is_none();
+        self.gpu = Some(*g);
+        done
+    }
+
+    fn by_cpu(&mut self, p: &Project, frame: i64, w: usize, h: usize, transparent: bool) -> Vec<u8> {
+        let first = backdrop(p, transparent);
         let mut canvas = Buf::new(w, h);
         canvas.px.par_chunks_mut(w).for_each(|r| r.fill(first));
+        let mut canvas = Canvas::Cpu(canvas);
+        self.paint(&mut canvas, p, frame);
+        #[cfg_attr(target_arch = "wasm32", allow(irrefutable_let_patterns))]
+        let Canvas::Cpu(canvas) = canvas else { unreachable!() };
+        let mut out = BYTES.take(w * h * 4);
+        out.par_chunks_mut(w * 4).zip(canvas.px.par_chunks(w)).for_each(|(o, r)| {
+            for (o, p) in o.chunks_exact_mut(4).zip(r) {
+                let a = p[3].max(1e-6);
+                let q = if p[3] >= 0.9999 { *p } else { [p[0] / a, p[1] / a, p[2] / a, p[3]] };
+                (0..4).for_each(|c| o[c] = (q[c] * 255.0 + 0.5) as u8);
+            }
+        });
+        out
+    }
+
+    fn paint(&mut self, canvas: &mut Canvas, p: &Project, frame: i64) {
+        self.pool.begin();
+        self.boxes.clear();
         for (track, i, c) in visible(p, frame) {
             let local = (frame - c.start) as f64;
             // A cut with a transition also shows the end of the previous clip.
@@ -137,7 +257,7 @@ impl Renderer {
                     let pr = ((local + 0.5) / t.dur as f64) as f32;
                     if let Some(a) = prev {
                         let am = transition(t.kind, pr, false, false);
-                        self.layer(&mut canvas, p, a, (frame - a.start) as f64, am);
+                        self.layer(canvas, p, a, (frame - a.start) as f64, am);
                     }
                     m = transition(t.kind, pr, true, prev.is_none());
                 }
@@ -147,17 +267,8 @@ impl Renderer {
                 }
                 _ => {}
             }
-            self.layer(&mut canvas, p, c, local, m);
+            self.layer(canvas, p, c, local, m);
         }
-        let mut out = BYTES.take(w * h * 4);
-        out.par_chunks_mut(w * 4).zip(canvas.px.par_chunks(w)).for_each(|(o, r)| {
-            for (o, p) in o.chunks_exact_mut(4).zip(r) {
-                let a = p[3].max(1e-6);
-                let q = if p[3] >= 0.9999 { *p } else { [p[0] / a, p[1] / a, p[2] / a, p[3]] };
-                (0..4).for_each(|c| o[c] = (q[c] * 255.0 + 0.5) as u8);
-            }
-        });
-        out
     }
 
     /// Open decoders for clips that start within `ahead` frames.
@@ -174,8 +285,9 @@ impl Renderer {
         }
     }
 
-    fn layer(&mut self, canvas: &mut Buf, p: &Project, c: &Clip, local: f64, tr: Mod) {
-        let unit = canvas.w as f32 / p.width as f32;
+    fn layer(&mut self, canvas: &mut Canvas, p: &Project, c: &Clip, local: f64, tr: Mod) {
+        let (cw, ch) = canvas.size();
+        let unit = cw as f32 / p.width as f32;
         let fps = p.fps.get();
         let mut opacity = c.opacity.at(local) / 100.0 * tr.opacity;
         if c.fade_in > 0 && local < c.fade_in as f64 {
@@ -189,7 +301,11 @@ impl Renderer {
             return;
         }
         if matches!(c.kind, ClipKind::Adjustment) {
-            return adjust(canvas, &c.effects, local, unit, opacity);
+            return match canvas {
+                Canvas::Cpu(b) => adjust(b, &c.effects, local, unit, opacity),
+                #[cfg(not(target_arch = "wasm32"))]
+                Canvas::Gpu(g) => g.adjust(&c.effects, local, unit, opacity),
+            };
         }
 
         // Fetch the picture and its size in project pixels.
@@ -203,7 +319,13 @@ impl Renderer {
                     self.pool.frame(m, c.src_time(local, fps), w, h)
                 };
                 let f = fit(p, m.width, m.height);
-                let Some(img) = img else { return missing(canvas) };
+                let Some(img) = img else {
+                    return match canvas {
+                        Canvas::Cpu(b) => missing(b),
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Canvas::Gpu(g) => g.missing(),
+                    };
+                };
                 (Src::Img(img), m.width as f32 * f, m.height as f32 * f)
             }
             ClipKind::Text(t) => {
@@ -220,31 +342,17 @@ impl Renderer {
         if scale < 1e-4 {
             return;
         }
-        let has_fx = tr.blur > 0.0 || c.effects.iter().any(|e| e.enabled);
-        let src = if has_fx {
-            let mut b = to_buf(src, canvas.w, canvas.h);
-            let fx_unit = b.w as f32 / dw / scale.max(0.01);
-            // Radii are given in on-screen pixels, whatever the clip's scale.
-            for e in &c.effects {
-                effects::apply(&mut b, e, local, fx_unit);
-            }
-            if tr.blur > 0.0 {
-                let mut e = Effect::new(EffectKind::Blur);
-                e.params[0] = (tr.blur * p.width as f32).into();
-                effects::apply(&mut b, &e, local, fx_unit);
-            }
-            Src::Buf(b)
-        } else {
-            src
-        };
+        // Radii of effects are given in on-screen pixels, whatever the clip's scale.
+        let src_w = if let Src::Img(i) = &src { i.w } else { cw };
+        let fx_unit = src_w as f32 / dw / scale.max(0.01);
         dw *= scale * unit;
         dh *= scale * unit;
 
         // Inverse mapping from canvas pixels to 0..1 source coordinates.
         let (sn, cs) = c.rotation.at(local).to_radians().sin_cos();
         let (ax, ay) = (c.anchor_x.at(local) * scale * unit, c.anchor_y.at(local) * scale * unit);
-        let cx = canvas.w as f32 * (0.5 + tr.shift[0]) + c.x.at(local) * unit;
-        let cy = canvas.h as f32 * (0.5 + tr.shift[1]) + c.y.at(local) * unit;
+        let cx = cw as f32 * (0.5 + tr.shift[0]) + c.x.at(local) * unit;
+        let cy = ch as f32 * (0.5 + tr.shift[1]) + c.y.at(local) * unit;
         let crop = [0, 1, 2, 3].map(|i| (c.crop[i].at(local) / 100.0).clamp(0.0, 1.0));
         // Edges of the visible part, in pixels relative to the picture's centre.
         let (l, t) = ((crop[0] - 0.5) * dw, (crop[1] - 0.5) * dh);
@@ -263,44 +371,87 @@ impl Renderer {
         let hi = |f: fn(&(f32, f32)) -> f32, n: usize| {
             (corners.iter().map(f).fold(f32::MIN, f32::max) + 2.0).clamp(0.0, n as f32) as usize
         };
-        let (x0, x1, y0, y1) = (lo(|c| c.0, canvas.w), hi(|c| c.0, canvas.w), lo(|c| c.1, canvas.h), hi(|c| c.1, canvas.h));
+        let (x0, x1, y0, y1) = (lo(|c| c.0, cw), hi(|c| c.0, cw), lo(|c| c.1, ch), hi(|c| c.1, ch));
         if x0 >= x1 || y0 >= y1 {
             return;
         }
-        let (cw, ch) = (canvas.w as f32, canvas.h as f32);
-        let axis_aligned = sn.abs() < 1e-5;
-        let blend = c.blend;
-        let (tint, tk) = tr.tint;
-        canvas.px.par_chunks_mut(canvas.w).enumerate().skip(y0).take(y1 - y0).for_each(|(y, row)| {
-            let py = y as f32 + 0.5 - cy;
-            for (x, d) in row.iter_mut().enumerate().take(x1).skip(x0) {
-                let px = x as f32 + 0.5 - cx;
-                let (qx, qy) = (px * cs + py * sn + ax, -px * sn + py * cs + ay);
-                // Distance to the nearest edge gives anti-aliased coverage.
-                let edge = (qx - l).min(r - qx).min(qy - t).min(b - qy);
-                let mut cov = if axis_aligned && edge > 0.499 { 1.0 } else { (edge + 0.5).clamp(0.0, 1.0) };
-                if cov <= 0.0 {
-                    continue;
+        let area = [x0, x1, y0, y1];
+        let (flip_h, flip_v, blend) = (c.flip_h, c.flip_v, c.blend);
+        let q = Quad {
+            cx, cy, sn, cs, ax, ay, dw, dh, l, t, r, b, area, flip_h, flip_v, opacity, blend, tint: tr.tint, wipe: tr.wipe,
+        };
+        // The blur of a transition, in project pixels.
+        let soft = tr.blur * p.width as f32;
+        match canvas {
+            Canvas::Cpu(canvas) => {
+                let mut src = src;
+                if soft > 0.0 || c.effects.iter().any(|e| e.enabled) {
+                    let mut b = to_buf(src, cw, ch);
+                    for e in &c.effects {
+                        effects::apply(&mut b, e, local, fx_unit);
+                    }
+                    if soft > 0.0 {
+                        effects::blur(&mut b, soft * fx_unit);
+                    }
+                    src = Src::Buf(b);
+                } else if let Src::Img(i) = &src {
+                    src = Src::Img(as_rgba(i));
                 }
-                if let Some((k, pr)) = tr.wipe {
-                    cov *= wipe(k, pr, (x as f32 + 0.5) / cw, (y as f32 + 0.5) / ch, cw / ch);
-                }
-                let (mut u, mut v) = (qx / dw + 0.5, qy / dh + 0.5);
-                if c.flip_h {
-                    u = 1.0 - u;
-                }
-                if c.flip_v {
-                    v = 1.0 - v;
-                }
-                let mut s = sample(&src, u, v);
-                if tk > 0.0 {
-                    (0..3).for_each(|i| s[i] += (tint[i] * s[3] - s[i]) * tk);
-                }
-                let k = cov * opacity;
-                blend_px(blend, d, s.map(|c| c * k));
+                draw(canvas, &src, &q);
             }
-        });
+            #[cfg(not(target_arch = "wasm32"))]
+            Canvas::Gpu(g) => g.layer(&src, &c.effects, local, fx_unit, soft, &q),
+        }
     }
+}
+
+/// What the canvas starts as, premultiplied.
+fn backdrop(p: &Project, transparent: bool) -> Px {
+    let bg = p.background.map(|c| c as f32 / 255.0);
+    if transparent { [0.0; 4] } else { [bg[0], bg[1], bg[2], 1.0] }
+}
+
+fn as_rgba(i: &Arc<Img>) -> Arc<Img> {
+    match i.yuv {
+        Some(m) => Arc::new(Img { px: crate::yuv::to_rgba(&i.px, i.w, i.h, m), yuv: None, ..**i }),
+        None => i.clone(),
+    }
+}
+
+fn draw(canvas: &mut Buf, src: &Src, q: &Quad) {
+    let (cw, ch) = (canvas.w as f32, canvas.h as f32);
+    let axis_aligned = q.axis_aligned();
+    let (tint, tk) = q.tint;
+    let [x0, x1, y0, y1] = q.area;
+    canvas.px.par_chunks_mut(canvas.w).enumerate().skip(y0).take(y1 - y0).for_each(|(y, row)| {
+        let py = y as f32 + 0.5 - q.cy;
+        for (x, d) in row.iter_mut().enumerate().take(x1).skip(x0) {
+            let px = x as f32 + 0.5 - q.cx;
+            let (qx, qy) = (px * q.cs + py * q.sn + q.ax, -px * q.sn + py * q.cs + q.ay);
+            // Distance to the nearest edge gives anti-aliased coverage.
+            let edge = (qx - q.l).min(q.r - qx).min(qy - q.t).min(q.b - qy);
+            let mut cov = if axis_aligned && edge > 0.499 { 1.0 } else { (edge + 0.5).clamp(0.0, 1.0) };
+            if cov <= 0.0 {
+                continue;
+            }
+            if let Some((k, pr)) = q.wipe {
+                cov *= wipe(k, pr, (x as f32 + 0.5) / cw, (y as f32 + 0.5) / ch, cw / ch);
+            }
+            let (mut u, mut v) = (qx / q.dw + 0.5, qy / q.dh + 0.5);
+            if q.flip_h {
+                u = 1.0 - u;
+            }
+            if q.flip_v {
+                v = 1.0 - v;
+            }
+            let mut s = sample(src, u, v);
+            if tk > 0.0 {
+                (0..3).for_each(|i| s[i] += (tint[i] * s[3] - s[i]) * tk);
+            }
+            let k = cov * q.opacity;
+            blend_px(q.blend, d, s.map(|c| c * k));
+        }
+    });
 }
 
 /// Clips on screen at a frame, bottom to top.
@@ -317,6 +468,7 @@ fn to_buf(src: Src, w: usize, h: usize) -> Buf {
     match src {
         Src::Buf(b) => b,
         Src::Img(i) => {
+            let i = as_rgba(&i);
             let mut b = Buf::new(i.w, i.h);
             b.px.par_chunks_mut(i.w).zip(i.px.par_chunks(i.w * 4)).for_each(|(o, r)| {
                 o.iter_mut().zip(r.chunks_exact(4)).for_each(|(o, p)| *o = [p[0], p[1], p[2], p[3]].map(|v| v as f32 / 255.0));
@@ -443,8 +595,9 @@ fn blend_px(mode: Blend, d: &mut Px, s: Px) {
             Blend::Darken => cs.min(cb),
             Blend::Lighten => cs.max(cb),
             Blend::Difference => (cs - cb).abs(),
-            Blend::ColorDodge => if cb <= 0.0 { 0.0 } else { (cb / (1.0 - cs).max(1e-5)).min(1.0) },
-            Blend::ColorBurn => if cb >= 1.0 { 1.0 } else { 1.0 - ((1.0 - cb) / cs.max(1e-5)).min(1.0) },
+            // Both jump at the end of the range; rounding must not decide the side.
+            Blend::ColorDodge => if cb <= 0.001 { 0.0 } else { (cb / (1.0 - cs).max(1e-5)).min(1.0) },
+            Blend::ColorBurn => if cb >= 0.999 { 1.0 } else { 1.0 - ((1.0 - cb) / cs.max(1e-5)).min(1.0) },
         };
         d[i] = s[i] * (1.0 - da) + d[i] * (1.0 - sa) + sa * da * m;
     }

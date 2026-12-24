@@ -1,7 +1,7 @@
 //! Measures preview and export speed on a layered timeline:
 //! `cargo run --release --example bench -- footage.mp4 out_folder`
 
-use hexavideo::compose::Renderer;
+use hexavideo::compose::{Output, Renderer, gpu};
 use hexavideo::effects::{Effect, EffectKind};
 use hexavideo::export::{Format, Hw, Progress, Settings, export};
 use hexavideo::{ffmpeg, model::*};
@@ -56,9 +56,29 @@ fn main() -> anyhow::Result<()> {
     let (w, h) = (p.width as usize, p.height as usize);
     r.render(&p, 0, w, h, false);
     let mut pic = vec![];
-    let t = Instant::now();
-    (0..10).for_each(|_| pic = r.render(&p, 0, w, h, false));
-    println!("compositing alone {w}x{h}: {:.1} ms", t.elapsed().as_secs_f64() * 100.0);
+    // The best of several: other programs only ever make it slower.
+    let best = |f: &mut dyn FnMut()| {
+        let one = |f: &mut dyn FnMut()| {
+            let t = Instant::now();
+            f();
+            t.elapsed().as_secs_f64() * 1e3
+        };
+        (0..15).map(|_| one(f)).fold(f64::MAX, f64::min)
+    };
+    let ms = best(&mut || pic = r.render(&p, 0, w, h, false));
+    println!("compositing alone {w}x{h}: {ms:.1} ms, with {}", gpu::describe().unwrap_or("CPU"));
+    let mut wait = f64::MAX;
+    let ms = best(&mut || match r.start(&p, 0, w, h, false, gpu::Want::Yuv) {
+        Output::Later(l) => {
+            let t = Instant::now();
+            l.with(|b| assert!(b[0] > 0));
+            wait = wait.min(t.elapsed().as_secs_f64() * 1e3);
+        }
+        Output::Rgba(px) => drop(hexavideo::yuv::from_rgba(&px, w, h)),
+        _ => {}
+    });
+    let wait = if wait < f64::MAX { format!(", of which waiting for the card {wait:.1} ms") } else { String::new() };
+    println!("the same for an encoder: {ms:.1} ms{wait}");
     let t = Instant::now();
     let yuv = hexavideo::yuv::from_rgba(&pic, w, h);
     let mid = t.elapsed();

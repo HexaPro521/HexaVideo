@@ -55,7 +55,7 @@ impl Jobs {
 pub fn finish_thumbs(path: &str, w: usize, h: usize, secs_per: f64, alpha: bool, data: &[u8]) {
     let path = Path::new(path).to_path_buf();
     BUSY.with_borrow_mut(|b| b.retain(|p| *p != path));
-    let frames = data.chunks_exact((w * h * 4).max(1)).map(|p| Arc::new(Img { w, h, px: p.to_vec(), alpha }));
+    let frames = data.chunks_exact((w * h * 4).max(1)).map(|p| Arc::new(Img { w, h, px: p.to_vec(), alpha, yuv: None }));
     if let Some((strip, scrub)) = arrange(frames.collect(), secs_per) {
         SCRUB.with(|s| s.lock().insert(path.clone(), Arc::new(scrub)));
         web::send(Msg::Strip(path, strip));

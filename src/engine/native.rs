@@ -1,6 +1,7 @@
 //! Renders on a thread of its own.
 
 use super::*;
+use crate::compose::gpu::{self, Want};
 use parking_lot::{Condvar, Mutex};
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -39,14 +40,23 @@ impl Engine {
                 };
                 let t = std::time::Instant::now();
                 r.pool.use_proxies = q.proxies;
-                let publish = |px: Vec<u8>, boxes: &[Corners]| {
+                let publish = |image: Output, boxes: &[Corners]| {
                     let ms = t.elapsed().as_secs_f32() * 1000.0;
-                    *me.picture.lock() = Some(Picture { w: q.w, h: q.h, px, boxes: boxes.to_vec(), ms });
+                    *me.picture.lock() = Some(Picture { w: q.w, h: q.h, image, boxes: boxes.to_vec(), ms });
                     ctx.request_repaint();
+                };
+                // The window can only show textures of its own device.
+                let ours = gpu::get().is_some_and(|g| g.shared);
+                let render = |r: &mut Renderer| {
+                    if ours {
+                        r.start(&q.project, q.frame, q.w, q.h, false, Want::Screen)
+                    } else {
+                        Output::Rgba(r.render(&q.project, q.frame, q.w, q.h, false))
+                    }
                 };
                 // While scrubbing, show something at once and refine it later.
                 r.pool.draft = !q.playing;
-                let mut px = r.render(&q.project, q.frame, q.w, q.h, false);
+                let mut px = render(&mut r);
                 if r.pool.quality != Draft::Exact {
                     if r.pool.quality == Draft::Rough {
                         publish(px, &r.boxes);
@@ -60,7 +70,7 @@ impl Engine {
                     }
                     drop(g);
                     r.pool.draft = false;
-                    px = r.render(&q.project, q.frame, q.w, q.h, false);
+                    px = render(&mut r);
                 }
                 publish(px, &r.boxes);
                 if q.playing {

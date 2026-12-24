@@ -8,6 +8,7 @@ mod timeline;
 mod viewer;
 
 use crate::audio::{self, Player, Store};
+use crate::compose::Output;
 use crate::edit::{Copied, Edge, Selection};
 use crate::effects::{Effect, EffectKind};
 use crate::engine::{Engine, Request};
@@ -93,6 +94,11 @@ pub struct App {
     jobs: Jobs,
     asked: Option<(Arc<Project>, i64, usize, usize, bool)>,
     picture: Option<egui::TextureHandle>,
+    /// The preview when it never left the graphics card, and what draws it.
+    #[cfg(not(target_arch = "wasm32"))]
+    screen: Option<(egui::TextureId, Arc<crate::compose::gpu::Screen>)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub window: Option<eframe::egui_wgpu::RenderState>,
     boxes: Vec<(Id, [[f32; 2]; 4])>,
     render_ms: f32,
     viewer: viewer::State,
@@ -188,6 +194,10 @@ impl App {
             jobs,
             asked: None,
             picture: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            screen: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            window: None,
             boxes: vec![],
             render_ms: 0.0,
             viewer: Default::default(),
@@ -1304,11 +1314,64 @@ impl App {
                     self.p.fps.label(),
                     self.render_ms
                 );
-                if ui.add(egui::Label::new(RichText::new(t).color(theme::DIM)).sense(egui::Sense::click())).clicked() {
+                let r = ui.add(egui::Label::new(RichText::new(t).color(theme::DIM)).sense(egui::Sense::click()));
+                #[cfg(not(target_arch = "wasm32"))]
+                let r = match crate::compose::gpu::describe() {
+                    Some(d) => r.on_hover_text(format!("Pictures are made with: {d}")),
+                    None => r,
+                };
+                if r.clicked() {
                     self.dialog = Some(Dialog::settings(&self.p));
                 }
             });
         });
+    }
+
+    fn show_picture(&mut self, ctx: &egui::Context, image: Output, size: [usize; 2]) {
+        match image {
+            Output::Rgba(px) => {
+                let img = egui::ColorImage::from_rgba_unmultiplied(size, &px);
+                match &mut self.picture {
+                    Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                    None => self.picture = Some(ctx.load_texture("preview", img, egui::TextureOptions::LINEAR)),
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                self.drop_screen();
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Output::Screen(s) => {
+                let Some(w) = &self.window else { return };
+                let filter = eframe::wgpu::FilterMode::Linear;
+                let mut r = w.renderer.write();
+                let id = match &self.screen {
+                    Some((id, _)) => {
+                        r.update_egui_texture_from_wgpu_texture(&w.device, &s.view, filter, *id);
+                        *id
+                    }
+                    None => r.register_native_texture(&w.device, &s.view, filter),
+                };
+                drop(r);
+                self.screen = Some((id, s));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Output::Later(_) => {}
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn drop_screen(&mut self) {
+        if let (Some((id, _)), Some(w)) = (self.screen.take(), &self.window) {
+            w.renderer.write().free_texture(&id);
+        }
+    }
+
+    /// The newest preview picture.
+    fn shown(&self) -> Option<egui::TextureId> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((id, _)) = &self.screen {
+            return Some(*id);
+        }
+        self.picture.as_ref().map(|t| t.id())
     }
 
     fn ask_preview(&mut self, w: usize, h: usize) {
@@ -1459,11 +1522,7 @@ impl App {
             self.import(dropped);
         }
         if let Some(pic) = self.engine.take() {
-            let img = egui::ColorImage::from_rgba_unmultiplied([pic.w, pic.h], &pic.px);
-            match &mut self.picture {
-                Some(t) => t.set(img, egui::TextureOptions::LINEAR),
-                None => self.picture = Some(ctx.load_texture("preview", img, egui::TextureOptions::LINEAR)),
-            }
+            self.show_picture(&ctx, pic.image, [pic.w, pic.h]);
             self.boxes = pic.boxes;
             self.render_ms = pic.ms;
         }

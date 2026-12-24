@@ -46,3 +46,9 @@ Both use the same Rust editor, compiled to WebAssembly; `web/src` holds the page
 ## Linux and macOS
 
 The desktop program is the same on Windows, Linux and macOS, and needs FFmpeg on each. `packaging/linux.sh` makes a `.tar.gz` and a `.deb`; `packaging/macos.sh` makes an app for Apple and Intel processors. GitHub builds and tests both with `gh workflow run build.yml` (add `-f macos=false` for Linux only, as macOS minutes count ten times).
+
+## Graphics card
+
+The desktop program composes layers, effects and transitions on the graphics card, through Vulkan or DirectX 12 on Windows, Vulkan on Linux and Metal on macOS. Hold the mouse over the preview time at the bottom right to see what it uses. Without a suitable card, or if the card fails, it uses the processor and makes the same pictures.
+
+To override the choice, set `WGPU_BACKEND` to `vulkan`, `dx12` or `metal`, or `HEXAVIDEO_GPU` to `off`. The shaders are in `src/compose/gpu.wgsl`; `cargo test graphics` compares them with the processor's version.

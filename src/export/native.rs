@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::audio::{Mixer, RATE};
-use crate::compose::Renderer;
+use crate::compose::gpu::{self, Want};
+use crate::compose::{Output, Renderer};
 use crate::mem::BYTES;
 use crate::{ffmpeg, yuv};
 use anyhow::Context;
@@ -132,6 +133,18 @@ fn write_audio(p: &Project, range: (i64, i64), path: &Path, pr: &Progress) -> Re
 }
 
 pub fn export(p: &Project, s: &Settings, pr: &Progress) -> Result<()> {
+    let card = gpu::get().is_some();
+    let r = attempt(p, s, pr);
+    // A graphics card that gave up halfway leaves a broken file: start over
+    // without it.
+    if r.is_err() && card && gpu::broken() && !pr.cancel.load(Relaxed) {
+        pr.done.store(0, Relaxed);
+        return attempt(p, s, pr);
+    }
+    r
+}
+
+fn attempt(p: &Project, s: &Settings, pr: &Progress) -> Result<()> {
     let (a, b) = s.range;
     check(p, s)?;
     let sources: Vec<&Media> = p.media.iter().filter(|m| m.path == s.path).collect();
@@ -193,29 +206,38 @@ pub fn export(p: &Project, s: &Settings, pr: &Progress) -> Result<()> {
         String::from_utf8_lossy(&v).into_owned()
     });
     // Write on another thread so rendering and encoding overlap.
-    let (tx, rx) = crossbeam_channel::bounded::<Vec<u8>>(4);
+    let (tx, rx) = crossbeam_channel::bounded::<Output>(4);
     let writer = std::thread::spawn(move || {
         for f in rx {
-            let f = if planar {
-                let y = yuv::from_rgba(&f, w, h);
-                BYTES.give(f);
-                y
-            } else {
-                f
+            let ok = match f {
+                Output::Rgba(px) => {
+                    let f = if planar {
+                        let y = yuv::from_rgba(&px, w, h);
+                        BYTES.give(px);
+                        y
+                    } else {
+                        px
+                    };
+                    let ok = stdin.write_all(&f).is_ok();
+                    BYTES.give(f);
+                    ok
+                }
+                Output::Later(r) => r.with(|b| stdin.write_all(b).is_ok()).unwrap_or(false),
+                Output::Screen(_) => false,
             };
-            if stdin.write_all(&f).is_err() {
+            if !ok {
                 return;
             }
-            BYTES.give(f);
         }
     });
+    let card = gpu::get().is_some();
     let mut r = Renderer::default();
     let ahead = p.fps.get() as i64;
     for f in a..b {
         if pr.cancel.load(Relaxed) {
             break;
         }
-        let img = r.render(p, f, w, h, s.format.alpha());
+        let img = r.start(p, f, w, h, s.format.alpha(), if planar { Want::Yuv } else { Want::Rgba });
         r.prewarm(p, f, ahead, w);
         if tx.send(img).is_err() {
             break;
@@ -238,6 +260,9 @@ pub fn export(p: &Project, s: &Settings, pr: &Progress) -> Result<()> {
     }
     if !status.success() {
         bail!("{}", ffmpeg::last_lines(&err));
+    }
+    if card && gpu::broken() {
+        bail!("The graphics card stopped responding.");
     }
     Ok(())
 }

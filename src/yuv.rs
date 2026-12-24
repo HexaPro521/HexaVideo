@@ -17,15 +17,34 @@ pub fn size(w: usize, h: usize) -> usize {
     w * h * 3 / 2
 }
 
-pub fn to_rgba(yuv: &[u8], w: usize, h: usize, matrix: &str) -> Vec<u8> {
+/// 16.16 fixed point: luma, red from V, green from U and V, blue from U.
+pub fn factors(matrix: &str) -> [i32; 5] {
     let (kr, kb) = weights(matrix);
     let kg = 1.0 - kr - kb;
-    // 16.16 fixed point.
-    let fx = |v: f32| (v * 65536.0).round() as i32;
-    let ys = fx(255.0 / 219.0);
     let c = 255.0 / 224.0 * 2.0;
-    let (rv, bu) = (fx(c * (1.0 - kr)), fx(c * (1.0 - kb)));
-    let (gu, gv) = (fx(c * (1.0 - kb) * kb / kg), fx(c * (1.0 - kr) * kr / kg));
+    [
+        255.0 / 219.0,
+        c * (1.0 - kr),
+        c * (1.0 - kb) * kb / kg,
+        c * (1.0 - kr) * kr / kg,
+        c * (1.0 - kb),
+    ]
+    .map(fixed)
+}
+
+fn fixed(v: f32) -> i32 {
+    (v * 65536.0).round() as i32
+}
+
+/// BT.709 weights with the chroma range, and those of luma in fixed point.
+pub fn output_factors() -> ([f32; 4], [i32; 3]) {
+    let (kr, kb) = weights("bt709");
+    let k = [kr, 1.0 - kr - kb, kb];
+    ([k[0], k[1], k[2], 224.0 / 255.0], k.map(|v| fixed(v * 219.0 / 255.0)))
+}
+
+pub fn to_rgba(yuv: &[u8], w: usize, h: usize, matrix: &str) -> Vec<u8> {
+    let [ys, rv, gu, gv, bu] = factors(matrix);
     let (cw, ch) = (w / 2, h / 2);
     let (y_plane, rest) = yuv.split_at(w * h);
     let (u_plane, v_plane) = rest.split_at(cw * ch);
@@ -62,20 +81,16 @@ pub fn to_rgba(yuv: &[u8], w: usize, h: usize, matrix: &str) -> Vec<u8> {
 
 /// BT.709 output for the encoders.
 pub fn from_rgba(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
-    let (kr, kb) = weights("bt709");
-    let kg = 1.0 - kr - kb;
+    let ([kr, kg, kb, k], [yr, yg, yb]) = output_factors();
     let (cw, ch) = (w / 2, h / 2);
     let mut out = BYTES.take(size(w, h));
     let (y_plane, rest) = out.split_at_mut(w * h);
     let (u_plane, v_plane) = rest.split_at_mut(cw * ch);
-    let fx = |v: f32| (v * 65536.0).round() as i32;
-    let (yr, yg, yb) = (fx(kr * 219.0 / 255.0), fx(kg * 219.0 / 255.0), fx(kb * 219.0 / 255.0));
     y_plane.par_chunks_mut(w).zip(rgba.par_chunks(w * 4)).for_each(|(o, r)| {
         for (o, p) in o.iter_mut().zip(r.chunks_exact(4)) {
             *o = ((p[0] as i32 * yr + p[1] as i32 * yg + p[2] as i32 * yb + 32768) >> 16) as u8 + 16;
         }
     });
-    let k = 224.0 / 255.0;
     u_plane.par_chunks_mut(cw).zip(v_plane.par_chunks_mut(cw)).enumerate().for_each(|(cy, (u, v))| {
         let rows = [&rgba[cy * 2 * w * 4..][..w * 4], &rgba[(cy * 2 + 1) * w * 4..][..w * 4]];
         for cx in 0..cw {

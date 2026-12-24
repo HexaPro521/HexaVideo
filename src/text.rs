@@ -182,7 +182,7 @@ impl TextRenderer {
             let a = p[3].max(1e-6);
             px.extend([p[0] / a, p[1] / a, p[2] / a, p[3]].map(|v| (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8));
         }
-        Img { w, h, px, alpha: true }
+        Img { w, h, px, alpha: true, yuv: None }
     }
 }
 

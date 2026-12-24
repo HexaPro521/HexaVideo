@@ -3,6 +3,7 @@
 
 use eframe::egui::{self, Key, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
+use hexavideo::compose::gpu;
 use hexavideo::ffmpeg;
 use hexavideo::model::*;
 use hexavideo::ui::App;
@@ -86,17 +87,32 @@ fn editing_session() {
     c.args(["aevalsrc='0.004*sin(2*PI*330*t)*(1+sin(5*t))':s=48000:d=8", "-pix_fmt", "yuv420p"]).arg(&clip);
     ffmpeg::run(c).unwrap();
 
+    // The test kit prefers an emulated card, which the program would turn down.
+    // SAFETY: nothing else runs yet that could read the environment.
+    unsafe { std::env::set_var("HEXAVIDEO_GPU", "any") };
+    // One device for the window and the pictures, as in the real program.
+    let mut setup = egui_kittest::wgpu::default_wgpu_setup();
+    if let (eframe::egui_wgpu::WgpuSetup::CreateNew(n), eframe::egui_wgpu::WgpuSetup::CreateNew(ours)) =
+        (&mut setup, gpu::window_setup().wgpu_setup)
+    {
+        n.device_descriptor = ours.device_descriptor;
+    }
+    let window = egui_kittest::wgpu::create_render_state(setup, eframe::egui_wgpu::RendererOptions::PREDICTABLE);
+    gpu::share(&window);
     let mut h: H = Harness::builder()
         .with_size(vec2(1500.0, 900.0))
         .with_step_dt(1.0 / 60.0)
         .with_context_setup(hexavideo::ui::setup)
-        .wgpu()
+        .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(window.clone()))
         .build_ui_state(|ui, a: &mut App| a.show(ui), App::new(&egui::Context::default(), None));
     h.input_mut().max_texture_side = Some(8192); // What the real window gets.
     let ctx = h.ctx.clone();
     *h.state_mut() = App::new(&ctx, None);
+    h.state_mut().window = Some(window);
     h.run_steps(3);
     shot(&mut h, "1-empty");
+    println!("pictures are made with: {:?}", gpu::describe());
+    assert!(gpu::get().is_none_or(|g| g.shared));
 
     h.state_mut().import(vec![clip.clone(), dir.join("nothing.mp4")]);
     wait(&mut h, "import", |a| a.p.media.len() == 1);

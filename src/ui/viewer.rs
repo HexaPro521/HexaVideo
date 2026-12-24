@@ -58,8 +58,8 @@ impl App {
 
         let p = ui.painter_at(full);
         p.rect_filled(r, 0.0, Color32::BLACK);
-        if let Some(t) = &self.picture {
-            p.image(t.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+        if let Some(t) = self.shown() {
+            p.image(t, r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
         }
         if self.viewer.guides {
             for (s, a) in [(0.9, 90), (0.8, 60)] {

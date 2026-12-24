@@ -46,6 +46,6 @@ impl Engine {
         if useless {
             return None;
         }
-        Some(Picture { w: q.w, h: q.h, px, boxes: s.r.boxes.clone(), ms: t.elapsed().as_secs_f32() * 1000.0 })
+        Some(Picture { w: q.w, h: q.h, image: Output::Rgba(px), boxes: s.r.boxes.clone(), ms: t.elapsed().as_secs_f32() * 1000.0 })
     }
 }
