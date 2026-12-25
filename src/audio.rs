@@ -292,6 +292,39 @@ impl Mixer {
     }
 }
 
+/// Pauses of at least half a second in a sound clip, as frames of the timeline. A little of each
+/// pause stays, so that words are not cut off. `None` while the sound is still being prepared.
+pub fn pauses(p: &Project, c: &Clip) -> Option<Vec<(i64, i64)>> {
+    let m = p.media(c.kind.media()?)?;
+    let Conform::Ready(a) = Store::global().get(&m.path, 1.0) else { return None };
+    let fps = p.fps.get();
+    let level: Vec<f32> = (0..c.dur)
+        .map(|f| {
+            let (x, y) = (c.src_time(f as f64, fps), c.src_time(f as f64 + 1.0, fps));
+            let at = |t: f64| (t.max(0.0) * RATE as f64) as usize;
+            a.peak(at(x.min(y)), at(x.max(y)))
+        })
+        .collect();
+    // Room noise is far below the loudest sound; the peaks themselves have steps of 1/127.
+    let quiet = (level.iter().copied().fold(0.0, f32::max) * 0.04).max(1.5 / 127.0);
+    let keep = (0.1 * fps).round() as i64;
+    let least = (0.5 * fps).round() as i64;
+    let mut out = vec![];
+    let mut from = 0;
+    for (i, l) in level.iter().chain([&1.0]).enumerate() {
+        let i = i as i64;
+        if *l > quiet {
+            if i - from >= least {
+                let a = if from == 0 { 0 } else { from + keep };
+                let b = if i == c.dur { i } else { i - keep };
+                out.push((c.start + a, c.start + b));
+            }
+            from = i + 1;
+        }
+    }
+    Some(out)
+}
+
 /// Peak level of the footage a clip uses, in dB.
 pub fn clip_peak_db(p: &Project, c: &Clip) -> Option<f32> {
     let m = p.media(c.kind.media()?)?;

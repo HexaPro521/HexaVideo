@@ -154,6 +154,22 @@ impl Project {
         }
     }
 
+    /// Cuts spans of time out of clips and closes the holes. Returns what is left of the clips.
+    pub fn cut_out(&mut self, ids: &Selection, spans: &[(i64, i64)]) -> Selection {
+        let mut all: Selection = self.editable(ids).into_iter().collect();
+        for (a, b) in spans {
+            for at in [*a, *b] {
+                let right = self.split(&all, at);
+                all.extend(right);
+            }
+        }
+        let inside = |c: &Clip| spans.iter().any(|(a, b)| c.start >= *a && c.end() <= *b);
+        let gone: Selection = all.iter().copied().filter(|i| self.clip(*i).is_some_and(inside)).collect();
+        self.ripple_delete(&gone);
+        all.retain(|i| !gone.contains(i));
+        all
+    }
+
     fn close_span(&mut self, a: i64, b: i64) {
         let mut free = vec![(a, b)];
         for c in self.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips) {

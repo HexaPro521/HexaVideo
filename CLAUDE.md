@@ -1,7 +1,7 @@
 # HexaVideo
 
 HexaVideo is a video editor for Windows, Linux, macOS, Android and the web, written in Rust with egui/eframe.
-It is one of eleven Hexa apps that look and work alike. `README.md` says what it can do.
+It is one of twelve Hexa apps that look and work alike. `README.md` says what it can do.
 
 ## Code
 - `model.rs`, `edit.rs`: the project, and every timeline operation on it.

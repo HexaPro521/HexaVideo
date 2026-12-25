@@ -1340,6 +1340,9 @@ impl App {
                 }
             }
         }
+        if item(any, "Cut out silence", "") {
+            self.cut_silence();
+        }
         if item(any, "Normalize volume", "") {
             for i in self.linked() {
                 if let Some(d) = self.p.clip(i).filter(|c| c.kind.is_audio()).and_then(|c| audio::clip_peak_db(&self.p, c)) {
@@ -1349,6 +1352,42 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Removes the pauses from the selected clips, and from the pictures linked to them.
+    pub fn cut_silence(&mut self) {
+        let mut left = self.linked();
+        let sounds: Vec<Id> = left.iter().copied().filter(|i| self.p.clip(*i).is_some_and(|c| c.kind.is_audio())).collect();
+        let (mut cuts, mut waiting, mut done) = (0, false, vec![]);
+        for id in &sounds {
+            let Some(c) = self.p.clip(*id) else { continue };
+            // Two sounds of one recording are cut together.
+            if c.link != 0 && done.contains(&c.link) {
+                continue;
+            }
+            done.push(c.link);
+            let Some(spans) = audio::pauses(&self.p, c) else {
+                waiting = true;
+                continue;
+            };
+            // Something that is silent all the way through is not a pause.
+            if spans.is_empty() || spans == [(c.start, c.end())] {
+                continue;
+            }
+            cuts += spans.len();
+            let group = self.p.with_links(&[*id].into());
+            left.extend(self.p.cut_out(&group, &spans));
+        }
+        left.retain(|i| self.p.clip(*i).is_some());
+        self.sel = left;
+        let say = match (sounds.is_empty(), waiting, cuts) {
+            (true, ..) => "Select a clip with sound first.".into(),
+            (_, true, 0) => "The sound is still being prepared. Try again in a moment.".into(),
+            (_, _, 0) => "There are no pauses of half a second or more.".into(),
+            (_, _, 1) => "1 pause cut out.".into(),
+            (_, _, n) => format!("{n} pauses cut out."),
+        };
+        self.toast = Some((say, false, Instant::now()));
     }
 
     fn jobs_ctx(&self) -> egui::Context {

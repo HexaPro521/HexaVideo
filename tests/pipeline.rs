@@ -37,6 +37,40 @@ fn counter(d: &std::path::Path, rate: &str, codec: &str, name: &str) -> Media {
     )
 }
 
+#[test]
+fn pauses_are_cut_out_of_sound_and_picture() {
+    let d = dir("pauses");
+    // Loud, a pause with faint noise from 1 to 3, loud, and silence from 4 to 5.
+    let gate = "sine=440:r=48000:d=5,volume='if(between(t,1,3)+gte(t,4),0.004,1)':eval=frame";
+    let m = make(
+        &format!("-f|lavfi|-i|color=red:s=160x90:r=30:d=5|-f|lavfi|-i|{gate}|-c:v|libx264|-pix_fmt|yuv420p|-c:a|pcm_s16le"),
+        &d.join("p.mov"),
+    );
+    let mut p = Project::default();
+    p.set_fps(Fps::new(30, 1));
+    let path = m.path.clone();
+    let id = add(&mut p, m);
+    let sel = p.place_media(id, None, 0, false);
+    hexavideo::audio::Store::global().wait(&path, 1.0).unwrap();
+    let sound = sel.iter().filter_map(|i| p.clip(*i)).find(|c| c.kind.is_audio()).unwrap().clone();
+    let spans = hexavideo::audio::pauses(&p, &sound).unwrap();
+    assert_eq!(spans.len(), 2, "{spans:?}");
+    let close = |a: i64, b: i64| (a - b).abs() <= 2;
+    assert!(close(spans[0].0, 33) && close(spans[0].1, 87) && close(spans[1].0, 123) && spans[1].1 == 150, "{spans:?}");
+    let left = p.cut_out(&sel, &spans);
+    assert_eq!(left.len(), 4, "two pieces of sound and two of picture");
+    let kept = 150 - spans.iter().map(|(a, b)| b - a).sum::<i64>();
+    assert_eq!(p.duration(), kept);
+    // Each piece of sound still lies under its picture.
+    let all: Vec<&Clip> = left.iter().filter_map(|i| p.clip(*i)).collect();
+    for s in all.iter().filter(|c| c.kind.is_audio()) {
+        let v = all.iter().find(|c| !c.kind.is_audio() && c.link == s.link).unwrap();
+        assert_eq!((v.start, v.dur), (s.start, s.dur));
+        assert!((v.src_in - s.src_in).abs() < 0.001);
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
+
 fn read(px: &[u8], w: usize, h: usize) -> i64 {
     (0..8).map(|b| ((px[(h / 2 * w + w * (2 * b + 1) / 16) * 4] > 128) as i64) << b).sum()
 }

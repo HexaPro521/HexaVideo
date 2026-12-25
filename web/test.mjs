@@ -1,6 +1,6 @@
 // End-to-end check of web/dist in an installed Chrome: edits with real clicks,
 // exports, and compares the file with the source and with the desktop exporter.
-// Needs ffmpeg on PATH and target/release/hexavideo.exe.
+// Needs ffmpeg on PATH and target/release/hexavideo.exe, or another build named in HEXAVIDEO.
 import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import path from 'node:path';
@@ -153,7 +153,7 @@ await p.mouse.click(1373, 15);
 await sleep(500);
 await p.mouse.click(...exportButton);
 fs.renameSync(await download('video.mp4'), at('web.mp4'));
-execFileSync(path.resolve(import.meta.dirname, '../target/release/hexavideo.exe'), ['export', at('hard.hexv'), at('desk.mp4')]);
+execFileSync(process.env.HEXAVIDEO ?? path.resolve(import.meta.dirname, '../target/release/hexavideo.exe'), ['export', at('hard.hexv'), at('desk.mp4')]);
 const both = psnr(at('web.mp4'), at('desk.mp4'), '[0:v]settb=1/30,setpts=N[a];[1:v]settb=1/30,setpts=N[b];[a][b]psnr');
 check('same picture as the desktop program', both.min > 26, `avg ${both.avg} dB, worst ${both.min}`);
 const loud = (f) => +/mean_volume: (\S+)/.exec(spawnSync('ffmpeg', ['-i', f, '-af', 'volumedetect', '-vn', '-f', 'null', '-'], { encoding: 'utf8' }).stderr)?.[1];
