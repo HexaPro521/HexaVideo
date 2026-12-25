@@ -144,6 +144,81 @@ fn animation_row<K: Copy + PartialEq>(
     picked
 }
 
+fn shape_ui(ui: &mut egui::Ui, s: &mut ShapeProps, f: i64, fps: f64) {
+    let line = s.kind == ShapeKind::Line;
+    let num = |ui: &mut egui::Ui, n: &str, v: &mut f32, r: std::ops::RangeInclusive<f32>, suffix: &str| {
+        row(ui, n, |ui| ui.add(DragValue::new(v).range(r).speed(0.5).max_decimals(1).suffix(suffix)));
+    };
+    row(ui, "Shape", |ui| {
+        let c = egui::ComboBox::from_id_salt("shape").width(130.0).selected_text(s.kind.label());
+        c.show_ui(ui, |ui| {
+            for k in ShapeKind::ALL {
+                if ui.selectable_label(s.kind == k, k.label()).clicked() {
+                    // A line has no inside, and other shapes need a height.
+                    if k == ShapeKind::Line && s.outline.max() <= 0.0 {
+                        s.outline = 12.0.into();
+                    }
+                    if s.kind == ShapeKind::Line {
+                        s.outline = 0.0.into();
+                        if s.height.max() < 1.0 {
+                            s.height = (s.width.at(f as f64) * 0.5).round().into();
+                        }
+                    }
+                    s.kind = k;
+                }
+            }
+        })
+        .response
+    });
+    let size = (1.0, 8000.0);
+    param(ui, if line { "Length" } else { "Width" }, &mut s.width, f, size, 400.0, " px");
+    if !line {
+        param(ui, "Height", &mut s.height, f, size, 400.0, " px");
+    }
+    if s.kind.corners() {
+        param(ui, "Round corners", &mut s.round, f, (0.0, 2000.0), 0.0, " px");
+    }
+    if matches!(s.kind, ShapeKind::Polygon | ShapeKind::Star) {
+        let n = if s.kind == ShapeKind::Star { "Points" } else { "Corners" };
+        row(ui, n, |ui| ui.add(DragValue::new(&mut s.points).range(3..=60).speed(0.05)));
+    }
+    if s.kind == ShapeKind::Star {
+        num(ui, "Inner size", &mut s.inner, 2.0..=100.0, " %");
+    }
+    if !line {
+        ui.checkbox(&mut s.fill, "Fill");
+    }
+    if s.fill || line {
+        row(ui, "Color", |ui| ui.color_edit_button_srgba_unmultiplied(&mut s.color));
+        ui.checkbox(&mut s.gradient, "Gradient");
+        if s.gradient {
+            row(ui, "Second color", |ui| ui.color_edit_button_srgba_unmultiplied(&mut s.color2));
+            num(ui, "Direction", &mut s.angle, -360.0..=360.0, "°");
+        }
+    }
+    param(ui, if line { "Thickness" } else { "Outline" }, &mut s.outline, f, (0.0, 400.0), 0.0, " px");
+    if s.outline.max() > 0.0 {
+        if !line {
+            row(ui, "Outline color", |ui| ui.color_edit_button_srgba_unmultiplied(&mut s.outline_color));
+        }
+        num(ui, "Dashes", &mut s.dash, 0.0..=1000.0, " px");
+        param(ui, "Drawn", &mut s.drawn, f, (0.0, 100.0), 100.0, " %");
+        let b = ui.button("Draw it in").on_hover_text("Draws the outline during the first second");
+        if b.clicked() {
+            s.drawn = 100.0.into();
+            s.drawn.set_key(0, 0.0);
+            s.drawn.set_key(fps.round() as i64, 100.0);
+        }
+    }
+    ui.checkbox(&mut s.shadow, "Shadow");
+    if s.shadow {
+        row(ui, "Shadow color", |ui| ui.color_edit_button_srgba_unmultiplied(&mut s.shadow_color));
+        num(ui, "Shadow X", &mut s.shadow_offset[0], -200.0..=200.0, " px");
+        num(ui, "Shadow Y", &mut s.shadow_offset[1], -200.0..=200.0, " px");
+        num(ui, "Shadow blur", &mut s.shadow_blur, 0.0..=200.0, " px");
+    }
+}
+
 impl App {
     pub(super) fn inspector_ui(&mut self, ui: &mut egui::Ui) {
         let Some(id) = self.primary() else {
@@ -177,6 +252,9 @@ impl App {
                 ui.add_enabled_ui(!locked, |ui| {
                     if let ClipKind::Text(t) = &mut c.kind {
                         section(ui, "Text", true, |ui| self.text_ui(ui, t, f));
+                    }
+                    if let ClipKind::Shape(s) = &mut c.kind {
+                        section(ui, "Shape", true, |ui| shape_ui(ui, s, f, fps));
                     }
                     if let ClipKind::Solid { top, bottom } = &mut c.kind {
                         section(ui, "Color", true, |ui| {

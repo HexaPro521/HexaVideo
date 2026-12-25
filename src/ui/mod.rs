@@ -17,6 +17,7 @@ use crate::engine::{Engine, Request};
 use crate::export::{Format, Hw, Running};
 use crate::jobs::{Jobs, Msg};
 use crate::model::*;
+use crate::shape::{ShapeKind, ShapeProps};
 use crate::platform::{self, Pick, WEB};
 use crate::disk;
 use eframe::egui::{self, Color32, Key, Modifiers, RichText};
@@ -41,6 +42,7 @@ pub enum Tool {
 pub enum Payload {
     Media(Id),
     Title,
+    Shape(ShapeKind),
     Solid,
     Adjustment,
     Effect(EffectKind),
@@ -729,6 +731,22 @@ impl App {
         self.sel = [self.p.place_generated("Title", ClipKind::Text(Box::new(t)), at, d)].into();
     }
 
+    fn add_shape(&mut self, at: i64, kind: ShapeKind) {
+        let d = (5.0 * self.p.fps.get()) as i64;
+        let s = ClipKind::Shape(Box::new(ShapeProps::new(kind, self.p.height)));
+        self.sel = [self.p.place_generated(kind.label(), s, at, d)].into();
+    }
+
+    /// The list of shapes, for menus.
+    fn shape_menu(&mut self, ui: &mut egui::Ui) {
+        for k in ShapeKind::ALL {
+            if ui.button(k.label()).clicked() {
+                self.add_shape(self.playhead, k);
+                ui.close();
+            }
+        }
+    }
+
     fn add_solid(&mut self, at: i64) {
         let d = (5.0 * self.p.fps.get()) as i64;
         let k = ClipKind::Solid { top: [36, 60, 110, 255], bottom: [12, 18, 36, 255] };
@@ -1188,6 +1206,7 @@ impl App {
                 if item(ui, "Add color / gradient", "") {
                     self.add_solid(self.playhead);
                 }
+                ui.menu_button("Add shape", |ui| self.shape_menu(ui));
                 if item(ui, "Add adjustment layer", "") {
                     self.add_adjustment(self.playhead);
                 }

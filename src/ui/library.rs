@@ -29,6 +29,8 @@ pub struct State {
     filter: String,
     /// Which animations are listed: in, out or loop.
     group: usize,
+    /// Small pictures of the shapes.
+    shapes: HashMap<ShapeKind, egui::TextureHandle>,
 }
 
 pub fn elide(s: &str, max: usize) -> String {
@@ -61,6 +63,20 @@ fn demo(ui: &egui::Ui, r: Rect, a: animate::Pick, moving: bool) {
     if moving {
         ui.ctx().request_repaint();
     }
+}
+
+/// A shape as a small picture, three times as fine as it is shown.
+fn sample(ctx: &egui::Context, kind: ShapeKind) -> egui::TextureHandle {
+    let mut s = ShapeProps::new(kind, 1080);
+    let k = 22.0 / s.width.value.max(s.height.value);
+    if kind == ShapeKind::Line {
+        s.outline = (2.5 / k).into();
+    }
+    let c = theme::ACCENT;
+    s.color = [c.r(), c.g(), c.b(), 255];
+    let (img, _) = crate::shape::draw(&s, 3.0 * k);
+    let img = egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &img.px);
+    ctx.load_texture(kind.label(), img, egui::TextureOptions::LINEAR)
 }
 
 impl App {
@@ -118,14 +134,13 @@ impl App {
             }
             Tab::Create => {
                 hint(ui, "Drag to the timeline, or click to add at the playhead.", "Tap to add at the playhead.");
-                self.cards(
-                    ui,
-                    vec![
-                        ("Title", Payload::Title),
-                        ("Color / gradient", Payload::Solid),
-                        ("Adjustment layer", Payload::Adjustment),
-                    ],
-                );
+                let mut cards = vec![
+                    ("Title", Payload::Title),
+                    ("Color / gradient", Payload::Solid),
+                    ("Adjustment layer", Payload::Adjustment),
+                ];
+                cards.extend(ShapeKind::ALL.map(|k| (k.label(), Payload::Shape(k))));
+                self.cards(ui, cards);
             }
         }
     }
@@ -150,6 +165,12 @@ impl App {
                         demo(ui, box_, a, resp.hovered());
                         middle.x += 17.0;
                     }
+                    if let Payload::Shape(k) = payload {
+                        let t = self.library.shapes.entry(k).or_insert_with(|| sample(ui.ctx(), k));
+                        let at = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), t.resolution_vec2() / 3.0);
+                        ui.painter().image(t.id(), at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        middle.x += 14.0;
+                    }
                     ui.painter().text(middle, Align2::CENTER_CENTER, name, FontId::proportional(13.0), theme::TEXT);
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
                     if !self.compact {
@@ -170,6 +191,7 @@ impl App {
         let at = self.playhead;
         match p {
             Payload::Title => self.add_title(at),
+            Payload::Shape(k) => self.add_shape(at, k),
             Payload::Solid => self.add_solid(at),
             Payload::Adjustment => self.add_adjustment(at),
             Payload::Effect(k) => self.add_effect(&self.sel.clone(), k),

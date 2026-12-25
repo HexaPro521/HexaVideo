@@ -9,6 +9,7 @@ use hexavideo::effects::{Effect, EffectKind};
 use hexavideo::export::*;
 use hexavideo::ffmpeg;
 use hexavideo::model::*;
+use hexavideo::shape::{ShapeKind, ShapeProps};
 use std::path::PathBuf;
 
 fn dir(name: &str) -> PathBuf {
@@ -346,6 +347,13 @@ fn graphics_card_matches_processor() {
         let mut q = p.clone();
         q.overwrite(1, all);
         compare(&q, &format!("{k:?} adjustment"));
+    }
+    for kind in ShapeKind::ALL {
+        let mut q = p.clone();
+        let mut s = ShapeProps::new(kind, 180);
+        (s.outline, s.gradient, s.shadow) = (4.0.into(), true, true);
+        q.place_generated("s", ClipKind::Shape(Box::new(s)), 0, 25);
+        compare(&q, &format!("{kind:?}"));
     }
     // Transitions, between a clip and a gradient.
     let mut q = p.clone();

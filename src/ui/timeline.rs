@@ -122,6 +122,7 @@ fn clip_color(k: &ClipKind) -> Color32 {
         ClipKind::Image { .. } => Color32::from_rgb(110, 80, 140),
         ClipKind::Audio { .. } => Color32::from_rgb(34, 98, 84),
         ClipKind::Text(_) => Color32::from_rgb(150, 82, 56),
+        ClipKind::Shape(_) => Color32::from_rgb(140, 104, 40),
         ClipKind::Solid { .. } => Color32::from_rgb(96, 98, 112),
         ClipKind::Adjustment => Color32::from_rgb(132, 62, 104),
     }
@@ -410,6 +411,7 @@ impl App {
             if ui.button("Title").on_hover_text("Add a title at the playhead (T)").clicked() {
                 self.add_title(self.playhead);
             }
+            ui.menu_button("Shape", |ui| self.shape_menu(ui)).response.on_hover_text("Add a shape at the playhead");
             if ui.button("Marker").on_hover_text("Add or remove a marker (M)").clicked() {
                 self.toggle_marker();
             }
@@ -1019,7 +1021,7 @@ impl App {
         let row = rows.iter().find(|(_, r)| r.y_range().contains(q.y)).copied();
         let hit = self.hit(area, rows, q).map(|h| h.1);
         let p = ui.painter_at(area);
-        let placing = matches!(*hover, Payload::Media(_) | Payload::Title | Payload::Solid | Payload::Adjustment);
+        let placing = matches!(*hover, Payload::Media(_) | Payload::Title | Payload::Shape(_) | Payload::Solid | Payload::Adjustment);
         let mut at = raw;
         if placing {
             let len = match &*hover {
@@ -1054,6 +1056,7 @@ impl App {
                 self.after_place();
             }
             Payload::Title => self.add_title(at),
+            Payload::Shape(k) => self.add_shape(at, *k),
             Payload::Solid => self.add_solid(at),
             Payload::Adjustment => self.add_adjustment(at),
             Payload::Effect(k) => {

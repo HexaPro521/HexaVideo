@@ -382,6 +382,7 @@ pub enum ClipKind {
     Audio { media: Id },
     Image { media: Id },
     Text(Box<TextProps>),
+    Shape(Box<crate::shape::ShapeProps>),
     /// Vertical gradient from the first colour to the second.
     Solid { top: [u8; 4], bottom: [u8; 4] },
     /// Applies its effects to everything composited below it.
@@ -518,8 +519,10 @@ impl Clip {
         ];
         v.extend(self.crop.iter_mut());
         v.extend(self.effects.iter_mut().flat_map(|e| e.params.iter_mut()));
-        if let ClipKind::Text(t) = &mut self.kind {
-            v.push(&mut t.reveal);
+        match &mut self.kind {
+            ClipKind::Text(t) => v.push(&mut t.reveal),
+            ClipKind::Shape(s) => v.extend(s.params_mut()),
+            _ => {}
         }
         v
     }

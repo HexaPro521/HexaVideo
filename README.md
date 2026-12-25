@@ -19,6 +19,7 @@ Press F1 in the editor for the keyboard shortcuts.
 | `model.rs`, `edit.rs` | Project document, and every timeline operation on it |
 | `decode.rs`, `yuv.rs`, `ffmpeg.rs` | Frame-accurate video access through ffmpeg processes |
 | `compose.rs`, `effects.rs`, `text.rs` | The picture; preview and export share this code |
+| `shape.rs` | Drawn shapes: settings, outlines and rendering |
 | `animate.rs` | Ready-made In, Out and Loop animations; plain functions of time |
 | `audio.rs` | Sound cache, mixer, playback and the master clock |
 | `engine.rs`, `jobs.rs` | Preview thread; imports, thumbnails and proxies |

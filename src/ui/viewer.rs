@@ -26,6 +26,13 @@ enum Mode {
     Move,
     Scale,
     Rotate,
+    /// The side of a shape: 0 top, 1 right, 2 bottom, 3 left.
+    Side(usize),
+}
+
+/// The middle of a side.
+fn middle(b: &[Pos2; 4], i: usize) -> Pos2 {
+    b[i] + (b[(i + 1) % 4] - b[i]) / 2.0
 }
 
 impl App {
@@ -113,11 +120,20 @@ impl App {
             let h = top + out;
             if r.contains(h) { h } else { top - out }
         });
+        // A shape can be stretched by its sides.
+        let sides: &[usize] = match sel.and_then(|id| self.p.clip(id)).map(|c| &c.kind) {
+            Some(ClipKind::Shape(s)) if s.kind == ShapeKind::Line => &[1, 3],
+            Some(ClipKind::Shape(_)) => &[0, 1, 2, 3],
+            _ => &[],
+        };
         if let Some((_, b)) = on {
             let p = ui.painter_at(r.expand(12.0));
             p.add(egui::Shape::closed_line(b.to_vec(), Stroke::new(1.5, theme::ACCENT)));
             for c in b {
                 p.rect_filled(Rect::from_center_size(c, Vec2::splat(9.0)), 1.0, theme::ACCENT);
+            }
+            for i in sides {
+                p.circle(middle(&b, *i), 4.0, Color32::WHITE, (1.5, theme::ACCENT));
             }
             p.circle(rot.unwrap(), 5.0, theme::PANEL, (1.5, theme::ACCENT));
         }
@@ -128,6 +144,8 @@ impl App {
                 Some(Mode::Rotate)
             } else if b.iter().any(|c| c.distance(q) < reach) {
                 Some(Mode::Scale)
+            } else if let Some(i) = sides.iter().find(|i| middle(&b, **i).distance(q) < reach) {
+                Some(Mode::Side(*i))
             } else if inside(&b, q) {
                 Some(Mode::Move)
             } else {
@@ -139,6 +157,7 @@ impl App {
                 Mode::Move => egui::CursorIcon::Move,
                 Mode::Scale => egui::CursorIcon::ResizeNwSe,
                 Mode::Rotate => egui::CursorIcon::Alias,
+                Mode::Side(_) => egui::CursorIcon::Crosshair,
             });
         }
         let topmost = |q: Pos2, s: &Self| s.boxes.iter().rev().find(|b| inside(&b.1.map(to), q)).map(|b| b.0);
@@ -155,7 +174,10 @@ impl App {
                 if let (Some(c), false) = (self.p.clip(id).cloned(), locked) {
                     self.sel = [id].into();
                     let local = (self.playhead - c.start) as f64;
-                    let center = r.center() + vec2(c.x.at(local), c.y.at(local)) * k;
+                    let mut center = r.center() + vec2(c.x.at(local), c.y.at(local)) * k;
+                    if let (Mode::Side(_), Some((_, b))) = (mode, on) {
+                        center = b[0] + (b[2] - b[0]) / 2.0;
+                    }
                     self.viewer.drag = Some(Grab { id, mode, from: q, clip: c, center });
                 }
             }
@@ -182,6 +204,14 @@ impl App {
                     let v = g.clip.scale.at(local) * ratio;
                     let v = if (v - 100.0).abs() < 1.5 && !free { 100.0 } else { v };
                     c.scale.set(f, v.clamp(1.0, 2000.0));
+                }
+                Mode::Side(i) => {
+                    let (ClipKind::Shape(was), ClipKind::Shape(s)) = (&g.clip.kind, &mut c.kind) else { return };
+                    // Both sides move, so the shape stays where it is.
+                    let along = (g.from - g.center).normalized();
+                    let ratio = (q - g.center).dot(along) / (g.from - g.center).length().max(1.0);
+                    let (old, new) = if i % 2 == 1 { (&was.width, &mut s.width) } else { (&was.height, &mut s.height) };
+                    new.set(f, (old.at(local) * ratio).round().clamp(1.0, 8000.0));
                 }
                 Mode::Rotate => {
                     let d = (q - g.center).angle() - (g.from - g.center).angle();

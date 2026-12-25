@@ -6,6 +6,7 @@ use crate::decode::{Img, Pool};
 use crate::effects::{self, Buf, Effect, Px};
 use crate::mem::BYTES;
 use crate::model::*;
+use crate::shape::ShapeRenderer;
 use crate::text::TextRenderer;
 use rayon::prelude::*;
 use std::sync::Arc;
@@ -17,6 +18,7 @@ pub mod gpu;
 pub struct Renderer {
     pub pool: Pool,
     text: TextRenderer,
+    shape: ShapeRenderer,
     #[cfg(not(target_arch = "wasm32"))]
     gpu: Option<gpu::Compositor>,
     /// Never use the graphics card.
@@ -313,6 +315,8 @@ impl Renderer {
             };
         }
 
+        // Empty border of the picture, in project pixels.
+        let mut margin = [0.0; 2];
         // Fetch the picture and its size in project pixels.
         let (src, mut dw, mut dh) = match &c.kind {
             ClipKind::Video { media } | ClipKind::Image { media } => {
@@ -338,6 +342,13 @@ impl Renderer {
                 let reveal = t.reveal.at(local) / 100.0 * an.letters;
                 let img = self.text.render(t, p.width, unit * k, reveal);
                 let (w, h) = (img.w as f32 / (unit * k), img.h as f32 / (unit * k));
+                (Src::Img(img), w, h)
+            }
+            ClipKind::Shape(s) => {
+                let k = (c.scale.max() / 100.0 * animate::peak_zoom(c)).clamp(0.25, 4.0);
+                let ((img, m), k) = self.shape.render(s, local, unit * k);
+                margin = m.map(|v| v / k);
+                let (w, h) = (img.w as f32 / k, img.h as f32 / k);
                 (Src::Img(img), w, h)
             }
             ClipKind::Solid { top, bottom } => (Src::Solid(*top, *bottom), p.width as f32, p.height as f32),
@@ -366,11 +377,16 @@ impl Renderer {
         if r <= l || b <= t {
             return;
         }
-        let corners = [(l, t), (r, t), (r, b), (l, b)].map(|(x, y)| {
+        let turned = |(x, y): (f32, f32)| {
             let (x, y) = (x - ax, y - ay);
             (cx + x * cs - y * sn, cy + x * sn + y * cs)
-        });
-        self.boxes.push((c.id, corners.map(|(x, y)| [x / unit, y / unit])));
+        };
+        let corners = [(l, t), (r, t), (r, b), (l, b)].map(turned);
+        // The box to grab leaves out the empty border.
+        let (mx, my) = (dw / 2.0 - margin[0] * scale * unit * an.squash, dh / 2.0 - margin[1] * scale * unit);
+        let (il, it, ir, ib) = (l.max(-mx).min(r), t.max(-my).min(b), r.min(mx).max(l), b.min(my).max(t));
+        let grab = [(il, it), (ir, it), (ir, ib), (il, ib)].map(turned);
+        self.boxes.push((c.id, grab.map(|(x, y)| [x / unit, y / unit])));
         let lo = |f: fn(&(f32, f32)) -> f32, n: usize| {
             (corners.iter().map(f).fold(f32::MAX, f32::min) - 1.0).clamp(0.0, n as f32) as usize
         };

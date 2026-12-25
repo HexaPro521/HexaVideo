@@ -131,14 +131,19 @@ v[1].anim_loop = { kind: 'Sway', dur: 40, phase: 0 };
 v[1].anim_out = { kind: 'Spin', dur: 15 };
 clips(s, 'Video').find((c) => c.kind.Text).anim_in = { kind: 'Bounce', dur: 30 };
 v[0].x = { value: 0, keys: [{ frame: 0, value: 0, ease: 'Linear' }, { frame: 40, value: 120, ease: 'Linear' }] };
+// A shape on a track of its own, above the rest.
+const text = clips(s, 'Video').find((c) => c.kind.Text);
+const shape = { kind: 'Star', points: 7, gradient: true, shadow: true, round: { value: 6 }, outline: { value: 5 }, width: { value: 150 }, height: { value: 120 } };
+const over = s.tracks.filter((t) => t.kind === 'Video').length;
+s.tracks.splice(over, 0, { ...s.tracks[0], id: 990001, name: 'Shapes', clips: [{ ...text, id: 990002, link: 0, name: 'Star', x: { value: -200 }, kind: { Shape: shape } }] });
 fs.writeFileSync(at('hard.hexv'), JSON.stringify(s));
 await p.mouse.click(17, 15);
 await sleep(300);
 await p.screenshot({ path: at('menu.png') });
-await choose(p, () => p.mouse.click(60, 82), [at('hard.hexv')]);
+await choose(p, () => p.mouse.click(60, 102), [at('hard.hexv')]);
 await sleep(700);
 await p.screenshot({ path: at('unsaved.png') });
-await p.mouse.click(...JSON.parse(process.env.DONT_AT ?? '[563,457]')); // Don't save
+await p.mouse.click(...JSON.parse(process.env.DONT_AT ?? '[610,457]')); // Don't save
 await sleep(1200);
 await p.screenshot({ path: at('hard.png') });
 s = await state(p);
@@ -161,7 +166,7 @@ p = await visit({ width: 1400, height: 860 });
 await sleep(1500);
 await p.screenshot({ path: at('back.png') });
 s = await state(p);
-check('work and media survive a reload', s && clips(s, 'Video').length === 3);
+check('work and media survive a reload', s && clips(s, 'Video').length === 4);
 await p.close();
 
 // -------------------------------------------------------------------- phone
@@ -221,6 +226,13 @@ await sleep(1500);
 await shot('animated');
 s = await state(p);
 check('phone: tapping an animation adds it', clips(s, 'Video').filter((x) => x.anim_in?.kind === 'Rise').length === 1);
+await tap(312, 838); // Create
+await shot('create');
+await tap(...JSON.parse(process.env.CIRCLE_AT ?? '[110,563]'));
+await sleep(1500);
+await shot('shape');
+s = await state(p);
+check('phone: tapping a shape adds it', clips(s, 'Video').filter((x) => x.kind.Shape?.kind === 'Ellipse').length === 1);
 await p.setViewport({ width: 860, height: 400, deviceScaleFactor: 1, hasTouch: true, isMobile: true });
 await sleep(1000);
 await shot(7);

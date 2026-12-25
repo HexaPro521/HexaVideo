@@ -157,18 +157,7 @@ impl TextRenderer {
             if outline > 0.05 { dilate(&fill, w, h, outline) } else { fill.iter().map(|p| p[3]).collect() };
         if t.shadow {
             let c = col(t.shadow_color);
-            let mut b = Buf { w, h, px: shape.iter().map(|a| [0.0, 0.0, 0.0, *a]).collect() };
-            blur(&mut b, t.shadow_blur * scale);
-            let (dx, dy) = ((t.shadow_offset[0] * scale).round() as i64, (t.shadow_offset[1] * scale).round() as i64);
-            for y in 0..h as i64 {
-                for x in 0..w as i64 {
-                    let (sx, sy) = (x - dx, y - dy);
-                    if sx >= 0 && sy >= 0 && sx < w as i64 && sy < h as i64 {
-                        let a = b.px[(sy * w as i64 + sx) as usize][3];
-                        over(&mut out[(y * w as i64 + x) as usize], c.map(|v| v * a));
-                    }
-                }
-            }
+            shadow(&mut out, &shape, w, h, c, t.shadow_offset.map(|v| v * scale), t.shadow_blur * scale);
         }
         if outline > 0.05 {
             let c = col(t.outline_color);
@@ -177,22 +166,43 @@ impl TextRenderer {
         let ta = t.color[3] as f32 / 255.0;
         out.iter_mut().zip(&fill).for_each(|(p, f)| over(p, f.map(|v| v * ta)));
 
-        let mut px = Vec::with_capacity(w * h * 4);
-        for p in out {
-            let a = p[3].max(1e-6);
-            px.extend([p[0] / a, p[1] / a, p[2] / a, p[3]].map(|v| (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8));
-        }
-        Img { w, h, px, alpha: true, yuv: None }
+        finish(out, w, h)
     }
 }
 
+/// Lay a blurred copy of the coverage under everything drawn later.
+pub(crate) fn shadow(out: &mut [[f32; 4]], cover: &[f32], w: usize, h: usize, c: [f32; 4], offset: [f32; 2], soft: f32) {
+    let mut b = Buf { w, h, px: cover.iter().map(|a| [0.0, 0.0, 0.0, *a]).collect() };
+    blur(&mut b, soft);
+    let (dx, dy) = (offset[0].round() as i64, offset[1].round() as i64);
+    for y in 0..h as i64 {
+        for x in 0..w as i64 {
+            let (sx, sy) = (x - dx, y - dy);
+            if sx >= 0 && sy >= 0 && sx < w as i64 && sy < h as i64 {
+                let a = b.px[(sy * w as i64 + sx) as usize][3];
+                over(&mut out[(y * w as i64 + x) as usize], c.map(|v| v * a));
+            }
+        }
+    }
+}
+
+/// Premultiplied colours to a picture.
+pub(crate) fn finish(out: Vec<[f32; 4]>, w: usize, h: usize) -> Img {
+    let mut px = Vec::with_capacity(w * h * 4);
+    for p in out {
+        let a = p[3].max(1e-6);
+        px.extend([p[0] / a, p[1] / a, p[2] / a, p[3]].map(|v| (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8));
+    }
+    Img { w, h, px, alpha: true, yuv: None }
+}
+
 /// Premultiplied colour.
-fn col(c: [u8; 4]) -> [f32; 4] {
+pub(crate) fn col(c: [u8; 4]) -> [f32; 4] {
     let a = c[3] as f32 / 255.0;
     [c[0] as f32 / 255.0 * a, c[1] as f32 / 255.0 * a, c[2] as f32 / 255.0 * a, a]
 }
 
-fn over(d: &mut [f32; 4], s: [f32; 4]) {
+pub(crate) fn over(d: &mut [f32; 4], s: [f32; 4]) {
     (0..4).for_each(|c| d[c] = s[c] + d[c] * (1.0 - s[3]));
 }
 

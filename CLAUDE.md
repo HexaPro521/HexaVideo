@@ -5,7 +5,7 @@ It is one of eleven Hexa apps that look and work alike. `README.md` says what it
 
 ## Code
 - `model.rs`, `edit.rs`: the project, and every timeline operation on it.
-- `compose.rs`, `effects.rs`, `text.rs`, `animate.rs`: the picture; preview and export share this code.
+- `compose.rs`, `effects.rs`, `text.rs`, `shape.rs`, `animate.rs`: the picture; preview and export share this code.
   `compose/gpu.rs` does the same on the graphics card.
 - `decode.rs`, `ffmpeg.rs`, `audio.rs`, `engine.rs`, `jobs.rs`, `export.rs`: video, sound, preview, background work, output.
   Most have a `native.rs` and a `web.rs`. `ui/`: the interface. `web/`, `android/`: those versions.
