@@ -8,9 +8,9 @@ use std::path::PathBuf;
 
 const USAGE: &str = "HexaVideo
 
-  hexavideo [project.hexv]                 open the editor
-  hexavideo export project.hexv out.mp4    render without a window
-                                           (mp4, mov, webm, gif, wav, mp3, m4a)";
+  hexavideo [project.hexavideo]                 open the editor
+  hexavideo export project.hexavideo out.mp4    render without a window
+                                                (mp4, mov, webm, gif, wav, mp3, m4a)";
 
 /// Show output in the terminal we were started from; GUI programs have none.
 fn attach_console() {
@@ -23,20 +23,6 @@ fn attach_console() {
         // SAFETY: plain Win32 call; failing (no parent console) is harmless.
         unsafe { AttachConsole(u32::MAX) };
     }
-}
-
-/// An amber hexagon with a play triangle.
-fn icon() -> egui::IconData {
-    const N: usize = 64;
-    let mut rgba = Vec::with_capacity(N * N * 4);
-    for i in 0..N * N {
-        let (x, y) = ((i % N) as f32 - 31.5, (i / N) as f32 - 31.5);
-        let d = (y.abs() * 0.5 + x.abs() * 0.866).max(y.abs()) - 27.0;
-        let play = x > -9.0 && x + y.abs() * 1.6 < 15.0;
-        let c = if play { [26, 28, 34] } else { [255, 170, 51] };
-        rgba.extend([c[0], c[1], c[2], ((0.5 - d).clamp(0.0, 1.0) * 255.0) as u8]);
-    }
-    egui::IconData { rgba, width: N as u32, height: N as u32 }
 }
 
 fn cli(args: &[String]) -> anyhow::Result<()> {
@@ -83,7 +69,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("HexaVideo")
-            .with_icon(icon())
+            .with_app_id("hexavideo")
+            .with_icon(hexa_ui::window_icon(&hexa_ui::VIDEO))
             .with_inner_size([1500.0, 920.0])
             .with_min_inner_size([960.0, 600.0])
             .with_maximized(true)

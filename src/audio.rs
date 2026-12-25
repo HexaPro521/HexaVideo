@@ -1,7 +1,8 @@
 //! Sound: conformed audio files, the mixer, and playback with the master clock.
 //!
 //! Every media file's sound is decoded once to 48 kHz stereo on disk and memory
-//! mapped, which makes scrubbing, reversing and waveforms cheap.
+//! mapped, which makes scrubbing, reversing and waveforms cheap. 32-bit programs
+//! lack the address space for that and read the file in pages.
 
 use crate::model::*;
 use std::collections::HashMap;
@@ -16,8 +17,12 @@ pub mod web;
 #[cfg(target_arch = "wasm32")]
 pub use web::{Player, Store};
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_pointer_width = "32")))]
 type Bytes = memmap2::Mmap;
+#[cfg(all(not(target_arch = "wasm32"), target_pointer_width = "32"))]
+type Bytes = paged::Paged;
+#[cfg(all(not(target_arch = "wasm32"), any(test, target_pointer_width = "32")))]
+mod paged;
 #[cfg(target_arch = "wasm32")]
 type Bytes = Vec<u8>;
 
@@ -35,33 +40,24 @@ pub struct Conformed {
 impl Conformed {
     /// Interleaved 16-bit stereo samples at `RATE`.
     fn new(data: Bytes) -> Self {
-        use rayon::prelude::*;
         let frames = data.len() / 4;
-        let mut s = Self { map: Some(data), frames, peaks: vec![] };
-        s.peaks = s
-            .bytes()
-            .par_chunks(PEAK * 4)
-            .map(|c| {
-                let (lo, hi) = c.chunks_exact(2).fold((0i16, 0i16), |(lo, hi), b| {
-                    let v = i16::from_le_bytes([b[0], b[1]]);
-                    (lo.min(v), hi.max(v))
-                });
-                [(lo >> 8) as i8, (hi >> 8) as i8]
-            })
-            .collect();
-        s
-    }
-
-    fn bytes(&self) -> &[u8] {
-        self.map.as_deref().map_or(&[], |m| &m[..self.frames * 4])
+        #[cfg(any(target_arch = "wasm32", not(target_pointer_width = "32")))]
+        let peaks = peaks(&data[..frames * 4]);
+        #[cfg(all(not(target_arch = "wasm32"), target_pointer_width = "32"))]
+        let peaks = data.peaks();
+        Self { map: Some(data), frames, peaks }
     }
 
     #[inline]
     fn at(&self, i: i64) -> [f32; 2] {
-        if i < 0 || i as usize >= self.frames {
+        if i < 0 || i >= self.frames as i64 {
             return [0.0; 2];
         }
-        let b = &self.bytes()[i as usize * 4..][..4];
+        let Some(m) = &self.map else { return [0.0; 2] };
+        #[cfg(any(target_arch = "wasm32", not(target_pointer_width = "32")))]
+        let b = &m[i as usize * 4..][..4];
+        #[cfg(all(not(target_arch = "wasm32"), target_pointer_width = "32"))]
+        let b = m.frame(i as usize);
         [i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0, i16::from_le_bytes([b[2], b[3]]) as f32 / 32768.0]
     }
 
@@ -86,6 +82,19 @@ impl Conformed {
         let m = self.peaks.get(a..b).unwrap_or(&[]).iter().map(|p| (p[1] as i32).max(-(p[0] as i32))).max();
         m.unwrap_or(0) as f32 / 127.0
     }
+}
+
+/// Whole peaks, and one for what remains.
+fn peaks(data: &[u8]) -> Vec<[i8; 2]> {
+    use rayon::prelude::*;
+    let one = |c: &[u8]| {
+        let (lo, hi) = c.chunks_exact(2).fold((0i16, 0i16), |(lo, hi), b| {
+            let v = i16::from_le_bytes([b[0], b[1]]);
+            (lo.min(v), hi.max(v))
+        });
+        [(lo >> 8) as i8, (hi >> 8) as i8]
+    };
+    data.par_chunks(PEAK * 4).map(one).collect()
 }
 
 #[derive(Clone)]

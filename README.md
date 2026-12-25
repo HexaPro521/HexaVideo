@@ -5,7 +5,7 @@ A non-linear video editor for Windows, written in Rust.
 ## Run
 
     cargo run --release                                          # the editor
-    target\release\hexavideo.exe export project.hexv out.mp4     # render without a window
+    target\release\hexavideo.exe export project.hexavideo out.mp4     # render without a window
 
 FFmpeg does the decoding and encoding. It is looked for next to the program, on
 `PATH` and in `C:\ffmpeg\bin`; otherwise `winget install Gyan.FFmpeg`.
@@ -19,6 +19,7 @@ Press F1 in the editor for the keyboard shortcuts.
 | `model.rs`, `edit.rs` | Project document, and every timeline operation on it |
 | `decode.rs`, `yuv.rs`, `ffmpeg.rs` | Frame-accurate video access through ffmpeg processes |
 | `compose.rs`, `effects.rs`, `text.rs` | The picture; preview and export share this code |
+| `animate.rs` | Ready-made In, Out and Loop animations; plain functions of time |
 | `audio.rs` | Sound cache, mixer, playback and the master clock |
 | `engine.rs`, `jobs.rs` | Preview thread; imports, thumbnails and proxies |
 | `export.rs`, `srt.rs` | Output files, subtitles |
@@ -33,6 +34,7 @@ The cache and proxy folders can be deleted at any time.
 
 `tests/pipeline.rs` checks frame accuracy, colour and sync against generated
 footage. `tests/ui.rs` operates the real interface and leaves pictures in `target/shots`.
+`tests/motion.rs` checks that the interface moves, ends up in the right place and then stops drawing.
 `cargo run --release --example bench -- footage.mp4 out_folder` measures speed.
 
 ## Website and Android app
@@ -52,3 +54,21 @@ The desktop program is the same on Windows, Linux and macOS, and needs FFmpeg on
 The desktop program composes layers, effects and transitions on the graphics card, through Vulkan or DirectX 12 on Windows, Vulkan on Linux and Metal on macOS. Hold the mouse over the preview time at the bottom right to see what it uses. Without a suitable card, or if the card fails, it uses the processor and makes the same pictures.
 
 To override the choice, set `WGPU_BACKEND` to `vulkan`, `dx12` or `metal`, or `HEXAVIDEO_GPU` to `off`. The shaders are in `src/compose/gpu.wgsl`; `cargo test graphics` compares them with the processor's version.
+
+## 32-bit systems
+
+- **Windows 10, 32-bit:** `cargo build --release --target i686-pc-windows-msvc`. The usual FFmpeg is 64-bit only; `winget install Defisym.FFmpeg.GPL.8.1` has a 32-bit one. The window uses Vulkan or OpenGL, because wgpu 30 can't draw with DirectX 12 there.
+- **Android and the website:** the same files work on 32-bit and 64-bit devices.
+- **Linux:** `i686-unknown-linux-gnu` and `armv7-unknown-linux-gnueabihf` pass `cargo check`, but have not been built or run.
+
+A 32-bit program can address 2 to 4 GB, so it keeps smaller caches (`mem::TIGHT`) and reads sound from disk in pages.
+
+## Releases
+
+`release.ps1` in the folder above this one makes the downloads of every Hexa app in the same way:
+
+    ..\release.ps1 HexaVideo
+
+They go to `Releases\HexaVideo\<version>` there, as `HexaVideo-<version>-<system>`, with their checksums.
+The look (colours, fonts, the gradient, icons) is shared too: change it in `Shared\hexa-ui`, then run
+`Shared\sync.ps1`, which updates the copy in `vendor/hexa-ui`.

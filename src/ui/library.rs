@@ -9,18 +9,26 @@ pub enum Tab {
     Media,
     Effects,
     Transitions,
+    Animate,
     Create,
 }
 
 impl Tab {
-    pub const ALL: [(Tab, &str); 4] =
-        [(Tab::Media, "Media"), (Tab::Effects, "Effects"), (Tab::Transitions, "Transitions"), (Tab::Create, "Create")];
+    pub const ALL: [(Tab, &str); 5] = [
+        (Tab::Media, "Media"),
+        (Tab::Effects, "Effects"),
+        (Tab::Transitions, "Transitions"),
+        (Tab::Animate, "Animate"),
+        (Tab::Create, "Create"),
+    ];
 }
 
 #[derive(Default)]
 pub struct State {
     pub tab: Tab,
     filter: String,
+    /// Which animations are listed: in, out or loop.
+    group: usize,
 }
 
 pub fn elide(s: &str, max: usize) -> String {
@@ -32,16 +40,47 @@ fn length(secs: f64) -> String {
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
+/// A little block that acts out the animation while the pointer is over it.
+fn demo(ui: &egui::Ui, r: Rect, a: animate::Pick, moving: bool) {
+    let t = if moving { ui.input(|i| i.time) } else { 0.0 };
+    let m = match a {
+        _ if !moving => animate::STILL,
+        animate::Pick::In(k) => animate::moving(k, ((t % 1.6) / 0.9) as f32, false),
+        animate::Pick::Out(k) => animate::moving(k, ((1.6 - t % 1.6) / 0.9) as f32, false),
+        animate::Pick::Loop(k) => animate::looping(k, ((t / k.seconds()) % 1.0) as f32),
+    };
+    let p = ui.painter_at(r);
+    p.rect_filled(r, 3.0, theme::BG);
+    let c = r.center() + vec2(m.shift[0] * r.width(), m.shift[1] * r.height());
+    let half = vec2(8.0 * m.zoom * m.squash, 6.0 * m.zoom);
+    let turn = egui::emath::Rot2::from_angle(m.turn.to_radians());
+    let right = half.x * (2.0 * m.shown - 1.0);
+    let q = [(-half.x, -half.y), (right, -half.y), (right, half.y), (-half.x, half.y)].map(|(x, y)| c + turn * vec2(x, y));
+    let color = theme::MOTION.gamma_multiply(m.opacity * (1.0 - 12.0 * m.blur));
+    p.add(egui::Shape::convex_polygon(q.to_vec(), color, egui::Stroke::NONE));
+    if moving {
+        ui.ctx().request_repaint();
+    }
+}
+
 impl App {
     pub(super) fn library_ui(&mut self, ui: &mut egui::Ui) {
         if !self.compact {
             ui.horizontal(|ui| {
-                for (t, n) in Tab::ALL {
-                    ui.selectable_value(&mut self.library.tab, t, n);
-                }
+                // All of them must fit the usual width.
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().button_padding.x = 5.0;
+                let places = Tab::ALL.map(|(t, n)| ui.selectable_value(&mut self.library.tab, t, n).rect);
+                motion::underline(ui, "library", &places, Some(self.library.tab as usize));
             });
             ui.separator();
         }
+        // On a phone the whole sheet moves instead.
+        let key = if self.compact { 0 } else { self.library.tab as i64 };
+        motion::enter(ui, "library", key, vec2(18.0, 0.0), |ui| self.tab_ui(ui));
+    }
+
+    fn tab_ui(&mut self, ui: &mut egui::Ui) {
         let hint = |ui: &mut egui::Ui, drag: &str, tap: &str| {
             ui.label(RichText::new(if self.compact { tap } else { drag }).color(theme::DIM));
         };
@@ -54,6 +93,28 @@ impl App {
             Tab::Transitions => {
                 hint(ui, "Drag onto the start or end of a clip.", "Tap to add to the end of the selected clip that is nearest the playhead.");
                 self.cards(ui, TransitionKind::ALL.map(|k| (k.label(), Payload::Transition(k))).to_vec());
+            }
+            Tab::Animate => {
+                hint(ui, "Drag onto a clip, or click to add to the selected clips.", "Tap to add to the selected clips.");
+                ui.horizontal(|ui| {
+                    let mut places = vec![];
+                    for (i, n) in ["In", "Out", "Loop"].into_iter().enumerate() {
+                        let b = egui::Button::selectable(self.library.group == i, n).min_size(vec2(56.0, 0.0));
+                        let r = ui.add(b);
+                        if r.clicked() {
+                            self.library.group = i;
+                        }
+                        places.push(r.rect);
+                    }
+                    motion::underline(ui, "group", &places, Some(self.library.group));
+                });
+                let all: Vec<_> = match self.library.group {
+                    0 => MoveKind::ALL.map(animate::Pick::In).to_vec(),
+                    1 => MoveKind::ALL.map(animate::Pick::Out).to_vec(),
+                    _ => LoopKind::ALL.map(animate::Pick::Loop).to_vec(),
+                };
+                let cards = all.into_iter().map(|a| (a.label(), Payload::Animate(a))).collect();
+                motion::enter(ui, "group", self.library.group as i64, vec2(18.0, 0.0), |ui| self.cards(ui, cards));
             }
             Tab::Create => {
                 hint(ui, "Drag to the timeline, or click to add at the playhead.", "Tap to add at the playhead.");
@@ -77,9 +138,19 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 for (name, payload) in items {
                     let (r, resp) = ui.allocate_exact_size(vec2(w - 3.0, if self.compact { 42.0 } else { 34.0 }), sense);
-                    let fill = if resp.hovered() { ui.visuals().widgets.hovered.bg_fill } else { theme::RAISED };
+                    // Lights up under the pointer and gives way when pressed.
+                    let lit = motion::glow(ui.ctx(), resp.id.with("lit"), resp.hovered());
+                    let down = motion::glow(ui.ctx(), resp.id.with("down"), resp.is_pointer_button_down_on());
+                    let fill = motion::mix(theme::RAISED, ui.visuals().widgets.hovered.bg_fill, lit);
+                    let r = r.shrink(1.5 * down);
                     ui.painter().rect_filled(r, 4.0, fill);
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, name, FontId::proportional(13.0), theme::TEXT);
+                    let mut middle = r.center();
+                    if let Payload::Animate(a) = payload {
+                        let box_ = Rect::from_min_size(r.min, vec2(38.0, r.height())).shrink(3.0);
+                        demo(ui, box_, a, resp.hovered());
+                        middle.x += 17.0;
+                    }
+                    ui.painter().text(middle, Align2::CENTER_CENTER, name, FontId::proportional(13.0), theme::TEXT);
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
                     if !self.compact {
                         resp.dnd_set_drag_payload(payload.clone());
@@ -102,6 +173,7 @@ impl App {
             Payload::Solid => self.add_solid(at),
             Payload::Adjustment => self.add_adjustment(at),
             Payload::Effect(k) => self.add_effect(&self.sel.clone(), k),
+            Payload::Animate(a) => self.add_animation(&self.sel.clone(), a),
             Payload::Transition(k) => {
                 if self.sel.is_empty() {
                     self.say("Select a clip first, or drag the transition onto one.");
@@ -146,8 +218,9 @@ impl App {
             for m in self.p.media.iter().filter(|m| m.name.to_lowercase().contains(&filter)) {
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), sense);
                 let p = ui.painter_at(r);
-                if resp.hovered() {
-                    p.rect_filled(r, 4.0, theme::RAISED);
+                let lit = motion::glow(ui.ctx(), resp.id.with("lit"), resp.hovered());
+                if lit > 0.0 {
+                    p.rect_filled(r, 4.0, theme::RAISED.gamma_multiply(lit));
                 }
                 let lost = self.missing.contains(&m.path);
                 let th = Rect::from_min_size(r.min + vec2(4.0, 4.0), vec2(85.0, 48.0));

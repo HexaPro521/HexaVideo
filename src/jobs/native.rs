@@ -103,7 +103,7 @@ fn strip(m: &Media) -> anyhow::Result<(Strip, Scrub)> {
     let h = 144usize;
     let w = ((h as f64 * m.width as f64 / m.height as f64 / 4.0).round() as usize * 4).clamp(16, 512);
     let still = m.kind == MediaKind::Image;
-    let count = if still { 1 } else { ((m.duration / 0.4).ceil() as usize).clamp(1, 240) };
+    let count = if still { 1 } else { ((m.duration / 0.4).ceil() as usize).clamp(1, if crate::mem::TIGHT { 80 } else { 240 }) };
     let secs_per = (m.duration / count as f64).max(0.04);
     let mut c = ffmpeg::ffmpeg();
     if m.duration > 60.0 {

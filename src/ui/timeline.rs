@@ -19,20 +19,81 @@ pub struct View {
     width: f32,
     drag: Option<Drag>,
     snapped: Option<i64>,
+    /// On the way to another part or scale.
+    glide: Option<Glide>,
+    /// Where each clip was drawn last; none before the first time.
+    placed: Option<HashMap<Id, Placed>>,
+    /// Clips that were just removed.
+    gone: Vec<(Placed, f64)>,
+}
+
+/// Zoom and first visible frame, from and to.
+#[derive(Clone, Copy)]
+struct Glide {
+    from: (f32, f32),
+    to: (f32, f32),
+    since: Option<f64>,
+}
+
+#[derive(Clone, Copy)]
+struct Placed {
+    track: Id,
+    start: i64,
+    dur: i64,
+    /// Place on the timeline in points, down from the first track.
+    y: f32,
+    h: f32,
+    color: Color32,
+    /// Where it still seems to be: frames, points and since when.
+    off: (f32, f32, f64),
+    born: f64,
 }
 
 impl Default for View {
     fn default() -> Self {
-        Self { zoom: 4.0, x: 0.0, y: 0.0, fit_pending: false, reveal: None, rects: vec![], width: 800.0, drag: None, snapped: None }
+        Self { zoom: 4.0, x: 0.0, y: 0.0, fit_pending: false, reveal: None, rects: vec![], width: 800.0, drag: None, snapped: None, glide: None, placed: None, gone: vec![] }
     }
 }
 
 impl View {
     pub fn zoom_by(&mut self, k: f32, anchor: i64) {
+        self.glide = None;
         let at = anchor as f32 * self.zoom - self.x;
         let z = (self.zoom * k).clamp(0.002, 60.0);
         self.x = (anchor as f32 * z - at.clamp(0.0, self.width)).max(0.0);
         self.zoom = z;
+    }
+
+    /// The same, but gradually.
+    pub fn glide_by(&mut self, k: f32, anchor: i64) {
+        // Pressing again continues from where the last press leads.
+        let now = (self.zoom, self.x);
+        if let Some(g) = self.glide {
+            (self.zoom, self.x) = (g.to.0, g.to.1 * g.to.0);
+        }
+        self.zoom_by(k, anchor);
+        let to = (self.zoom, self.x);
+        (self.zoom, self.x) = now;
+        self.go(to.0, to.1);
+    }
+
+    fn go(&mut self, zoom: f32, x: f32) {
+        self.glide = Some(Glide { from: (self.zoom, self.x / self.zoom), to: (zoom, x / zoom), since: None });
+    }
+
+    fn step(&mut self, ctx: &egui::Context) {
+        if self.drag.is_some() {
+            self.glide = None;
+        }
+        let Some(g) = &mut self.glide else { return };
+        let since = *g.since.get_or_insert(ctx.input(|i| i.time));
+        let k = motion::progress(ctx, since, motion::TRAVEL);
+        // The visible stretch of time changes evenly.
+        let z = if k < 1.0 { 1.0 / egui::lerp(1.0 / g.from.0..=1.0 / g.to.0, k) } else { g.to.0 };
+        (self.zoom, self.x) = (z, egui::lerp(g.from.1..=g.to.1, k) * z);
+        if k >= 1.0 {
+            self.glide = None;
+        }
     }
 }
 
@@ -89,22 +150,24 @@ impl App {
         let total = self.p.duration();
         if self.view.fit_pending {
             self.view.fit_pending = false;
-            self.view.x = 0.0;
-            if total > 0 {
-                self.view.zoom = ((area.width() - 60.0) / total as f32).clamp(0.002, 60.0);
+            let zoom = if total > 0 { ((area.width() - 60.0) / total as f32).clamp(0.002, 60.0) } else { self.view.zoom };
+            self.view.go(zoom, 0.0);
+            // A project that was just opened starts out that way.
+            if self.view.placed.is_none() {
+                (self.view.zoom, self.view.x, self.view.glide) = (zoom, 0.0, None);
             }
         }
         if let Some(e) = self.view.reveal.take() {
             if e as f32 * self.view.zoom - self.view.x > area.width() {
-                self.view.x = 0.0;
-                self.view.zoom = self.view.zoom.min((area.width() - 60.0) / e as f32);
+                self.view.go(self.view.zoom.min((area.width() - 60.0) / e as f32), 0.0);
             }
         }
+        self.view.step(ui.ctx());
         // Follow the playhead a page at a time.
-        if self.playing.is_some() {
+        if self.playing.is_some() && self.view.glide.is_none() {
             let x = self.playhead as f32 * self.view.zoom - self.view.x;
             if x < 0.0 || x > area.width() - 20.0 {
-                self.view.x = (self.playhead as f32 * self.view.zoom - 40.0).max(0.0);
+                self.view.go(self.view.zoom, (self.playhead as f32 * self.view.zoom - 40.0).max(0.0));
             }
         }
 
@@ -130,17 +193,43 @@ impl App {
         self.draw_ruler(ui, ruler);
         let p = ui.painter_at(area);
         let mut rects = vec![];
+        self.place(ui.ctx(), area, &rows);
+        for (t, r) in &rows {
+            let locked = self.p.tracks[*t].locked;
+            p.rect_filled(*r, 0.0, if locked { Color32::from_gray(24) } else { theme::BG });
+        }
+        for (g, since) in &self.view.gone {
+            let k = motion::progress(ui.ctx(), *since, motion::TRAVEL);
+            let x = self.fx(area, g.start)..=self.fx(area, g.start + g.dur);
+            let r = Rect::from_x_y_ranges(x, area.top() - self.view.y + g.y..=area.top() - self.view.y + g.y + g.h);
+            let r = Rect::from_center_size(r.center(), vec2(r.width(), r.height() * (1.0 - 0.3 * k)));
+            p.rect_filled(r, 3.0, g.color.gamma_multiply(0.8 * (1.0 - k)));
+        }
+        let (now, placed) = (ui.input(|i| i.time), self.view.placed.take().unwrap_or_default());
         for (t, r) in &rows {
             let tr = &self.p.tracks[*t];
-            p.rect_filled(*r, 0.0, if tr.locked { Color32::from_rgb(22, 22, 26) } else { Color32::from_rgb(23, 25, 30) });
             for (i, c) in tr.clips.iter().enumerate() {
                 let cr = self.clip_rect(area, *r, c);
+                let (mut at, mut p) = (cr, p.clone());
+                if let Some(g) = placed.get(&c.id) {
+                    let left = 1.0 - motion::progress(ui.ctx(), g.off.2, motion::TRAVEL);
+                    at = at.translate(vec2(g.off.0 * self.view.zoom, g.off.1) * left);
+                    let k = motion::progress(ui.ctx(), g.born, motion::TRAVEL);
+                    if k < 1.0 {
+                        at = Rect::from_center_size(at.center(), vec2(at.width(), at.height() * (0.75 + 0.25 * k)));
+                        p.multiply_opacity(k);
+                    }
+                }
+                if at.right() >= area.left() && at.left() <= area.right() {
+                    self.draw_clip(&p, area, at, c, tr, i);
+                }
                 if cr.right() >= area.left() && cr.left() <= area.right() {
-                    self.draw_clip(&p, area, cr, c, tr, i);
                     rects.push((c.id, cr));
                 }
             }
         }
+        self.view.placed = Some(placed);
+        self.view.gone.retain(|g| now - g.1 < motion::TRAVEL as f64);
         self.view.rects = rects;
         if self.p.duration() == 0 {
             p.text(
@@ -169,6 +258,58 @@ impl App {
             theme::PLAYHEAD,
             Stroke::NONE,
         ));
+    }
+
+    /// Compare the clips with where they were drawn last, so that they travel
+    /// to a new place, appear and disappear gradually.
+    fn place(&mut self, ctx: &egui::Context, area: Rect, rows: &[(usize, Rect)]) {
+        let now = ctx.input(|i| i.time);
+        // A clip in the hand must not lag behind.
+        let still = self.view.drag.is_some() || !motion::on(ctx);
+        let Some(old) = self.view.placed.take().or_else(|| self.p.tracks.iter().all(|t| t.clips.is_empty()).then(HashMap::new)) else {
+            self.view.placed = Some(self.placed(area, rows, f64::NEG_INFINITY));
+            return;
+        };
+        let mut new = self.placed(area, rows, if still { f64::NEG_INFINITY } else { now });
+        for (id, c) in &mut new {
+            let Some(o) = old.get(id) else {
+                // The second half of a cut was already there.
+                if old.values().any(|o| o.track == c.track && o.start <= c.start && o.start + o.dur >= c.start + c.dur) {
+                    c.born = f64::NEG_INFINITY;
+                }
+                continue;
+            };
+            c.born = o.born;
+            c.off = o.off;
+            let moved = (o.track, o.start) != (c.track, c.start);
+            if still || o.dur != c.dur {
+                c.off = (0.0, 0.0, f64::NEG_INFINITY);
+            } else if moved {
+                let left = 1.0 - motion::progress(ctx, o.off.2, motion::TRAVEL);
+                let dy = if o.track != c.track { o.y - c.y } else { 0.0 };
+                c.off = ((o.start - c.start) as f32 + o.off.0 * left, dy + o.off.1 * left, now);
+            }
+        }
+        if still {
+            self.view.gone.clear();
+        } else {
+            self.view.gone.extend(old.iter().filter(|(id, _)| !new.contains_key(id)).map(|(_, o)| (*o, now)));
+        }
+        self.view.placed = Some(new);
+    }
+
+    fn placed(&self, area: Rect, rows: &[(usize, Rect)], born: f64) -> HashMap<Id, Placed> {
+        let mut all = HashMap::new();
+        for (t, r) in rows {
+            let track = &self.p.tracks[*t];
+            for c in &track.clips {
+                let y = r.top() - area.top() + self.view.y;
+                let off = (0.0, 0.0, f64::NEG_INFINITY);
+                let color = clip_color(&c.kind);
+                all.insert(c.id, Placed { track: track.id, start: c.start, dur: c.dur, y, h: r.height(), color, off, born });
+            }
+        }
+        all
     }
 
     fn fx(&self, area: Rect, f: i64) -> f32 {
@@ -209,10 +350,10 @@ impl App {
                     self.view.fit_pending = true;
                 }
                 if named(ui.button("-"), "Zoom out").clicked() {
-                    self.view.zoom_by(1.0 / 1.6, self.playhead);
+                    self.view.glide_by(1.0 / 1.6, self.playhead);
                 }
                 if named(ui.button("+"), "Zoom in").clicked() {
-                    self.view.zoom_by(1.6, self.playhead);
+                    self.view.glide_by(1.6, self.playhead);
                 }
                 if b(ui, any, "Duplicate") {
                     self.duplicate();
@@ -240,15 +381,22 @@ impl App {
             return self.compact_toolbar(ui);
         }
         ui.horizontal_centered(|ui| {
+            let (mut places, mut chosen) = (vec![], None);
             for (t, n, h) in [
                 (Tool::Select, "Select", "Move and trim clips (V)"),
                 (Tool::Razor, "Razor", "Click a clip to cut it (C)"),
                 (Tool::Slip, "Slip", "Drag to shift the footage inside a clip (Y)"),
             ] {
-                if ui.selectable_label(self.tool == t, n).on_hover_text(h).clicked() {
+                let r = ui.selectable_label(self.tool == t, n).on_hover_text(h);
+                if r.clicked() {
                     self.tool = t;
                 }
+                if self.tool == t {
+                    chosen = Some(places.len());
+                }
+                places.push(r.rect);
             }
+            motion::underline(ui, "tools", &places, chosen);
             ui.separator();
             ui.toggle_value(&mut self.snap, "Snap").on_hover_text("Snap to edges, markers and the playhead (N)");
             ui.separator();
@@ -291,6 +439,9 @@ impl App {
             return;
         }
         let (d, z, shift) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta(), i.modifiers.shift));
+        if z != 1.0 || d != egui::Vec2::ZERO {
+            self.view.glide = None;
+        }
         if z != 1.0 {
             let left = zone.left() + self.head();
             let at = (q.x - left).max(0.0);
@@ -429,10 +580,18 @@ impl App {
             let w = t.dur as f32 * z;
             let x = if at_start { r.left() } else { r.right() - w };
             let q = Rect::from_min_size(pos2(x, body.top()), vec2(w, body.height()));
-            p.rect_filled(q, 2.0, Color32::from_rgba_unmultiplied(255, 170, 51, 70));
+            p.rect_filled(q, 2.0, theme::ACCENT.gamma_multiply(0.27));
             p.rect_stroke(q, 2.0, (1.0, theme::ACCENT), StrokeKind::Inside);
             let (a, b) = if at_start { (q.left_bottom(), q.right_top()) } else { (q.left_top(), q.right_bottom()) };
             p.line_segment([a, b], (1.0, theme::ACCENT));
+        }
+        // Animations: a bar along the bottom that points where the clip comes to rest.
+        for (a, at_start) in [(c.anim_in, true), (c.anim_out, false)] {
+            let Some(a) = a else { continue };
+            let w = (a.dur as f32 * z).min(r.width());
+            let (from, to) = if at_start { (r.left(), r.left() + w) } else { (r.right(), r.right() - w) };
+            let y = r.bottom() - 1.0;
+            p.add(egui::Shape::convex_polygon(vec![pos2(from, y), pos2(to, y), pos2(to, y - 5.0)], theme::MOTION, Stroke::NONE));
         }
         if !c.enabled || tr.muted {
             p.rect_filled(r, 3.0, Color32::from_black_alpha(140));
@@ -449,6 +608,9 @@ impl App {
         }
         if c.effects.iter().any(|e| e.enabled) {
             name += "  fx";
+        }
+        if let Some(a) = c.anim_loop {
+            name += &format!("  {}", a.kind.label().to_lowercase());
         }
         if lost {
             name = format!("MISSING: {name}");
@@ -467,15 +629,19 @@ impl App {
                 }
             }
         }
+        let lit = motion::glow(p.ctx(), egui::Id::unique(("selected", c.id)), selected);
+        if lit < 1.0 {
+            p.rect_stroke(r, 3.0, (1.0, Color32::from_black_alpha(160)), StrokeKind::Inside);
+        }
+        if lit > 0.0 {
+            p.rect_stroke(r, 3.0, (2.0, theme::ACCENT.gamma_multiply(lit)), StrokeKind::Inside);
+        }
         if selected {
-            p.rect_stroke(r, 3.0, (2.0, theme::ACCENT), StrokeKind::Inside);
             if r.width() > 50.0 {
                 for x in [r.left() + c.fade_in as f32 * z, r.right() - c.fade_out as f32 * z] {
                     p.circle(pos2(x.clamp(r.left() + 5.0, r.right() - 5.0), body.top() + 4.0), 4.0, Color32::WHITE, (1.0, Color32::BLACK));
                 }
             }
-        } else {
-            p.rect_stroke(r, 3.0, (1.0, Color32::from_black_alpha(160)), StrokeKind::Inside);
         }
     }
 
@@ -715,6 +881,7 @@ impl App {
                 self.p = (*orig).clone();
             }
             self.view.snapped = None;
+            self.view.glide = None;
             self.view.x = (self.view.x - m.translation_delta.x).max(0.0);
             return;
         }
@@ -865,7 +1032,7 @@ impl App {
             at = self.snap_offset(&self.p.clone(), &Selection::new(), &[0, len], raw).max(0);
             let y = row.map_or(area.y_range(), |r| r.1.y_range());
             let g = Rect::from_x_y_ranges(self.fx(area, at)..=self.fx(area, at + len), y);
-            p.rect(g, 3.0, Color32::from_rgba_unmultiplied(255, 170, 51, 50), (1.5, theme::ACCENT), StrokeKind::Inside);
+            p.rect(g, 3.0, theme::ACCENT.gamma_multiply(0.2), (1.5, theme::ACCENT), StrokeKind::Inside);
         } else if let (Some(id), Some((_, r))) = (hit, row) {
             let c = self.p.clip(id).unwrap();
             let mut g = self.clip_rect(area, r, c);
@@ -874,7 +1041,7 @@ impl App {
                 let w = (g.width() / 2.0).min(40.0);
                 if q.x < g.center().x { g.set_right(g.left() + w) } else { g.set_left(g.right() - w) }
             }
-            p.rect(g, 3.0, Color32::from_rgba_unmultiplied(255, 170, 51, 60), (2.0, theme::ACCENT), StrokeKind::Inside);
+            p.rect(g, 3.0, theme::ACCENT.gamma_multiply(0.24), (2.0, theme::ACCENT), StrokeKind::Inside);
         }
         if resp.dnd_release_payload::<Payload>().is_none() {
             return;
@@ -893,6 +1060,12 @@ impl App {
                 if let Some(id) = hit {
                     self.sel = self.p.with_links(&[id].into());
                     self.add_effect(&[id].into(), *k);
+                }
+            }
+            Payload::Animate(a) => {
+                if let Some(id) = hit {
+                    self.sel = self.p.with_links(&[id].into());
+                    self.add_animation(&[id].into(), *a);
                 }
             }
             Payload::Transition(k) => {

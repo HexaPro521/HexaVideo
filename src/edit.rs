@@ -48,6 +48,7 @@ impl Project {
                 right.trim_head(b - c.start, fps);
                 right.trans_in = None;
                 right.fade_in = 0;
+                right.anim_in = None;
                 if c.start < a {
                     right.id = self.new_id();
                     right.link = 0;
@@ -58,6 +59,7 @@ impl Project {
                 c.trim_tail(a - c.end(), fps);
                 c.trans_out = None;
                 c.fade_out = 0;
+                c.anim_out = None;
                 out.push(c);
             }
         }
@@ -110,9 +112,11 @@ impl Project {
             let left = &mut self.tracks[t].clips[i];
             right.trans_in = None;
             right.fade_in = 0;
+            right.anim_in = None;
             right.trim_head(at - left.start, fps);
             left.trans_out = None;
             left.fade_out = 0;
+            left.anim_out = None;
             left.trim_tail(at - left.end(), fps);
             made.insert(right.id);
             self.tracks[t].clips.insert(i + 1, right);
@@ -267,6 +271,9 @@ impl Project {
             .unwrap();
         for id in &ids {
             let c = self.clip_mut(*id).unwrap();
+            // A slow zoom that lasts as long as the clip keeps doing so.
+            let whole = |c: &Clip| c.anim_loop.is_some_and(|a| a.kind.once() && a.phase + c.dur == a.dur);
+            let follow = whole(c);
             match edge {
                 Edge::Start => {
                     c.trim_head(d, fps);
@@ -275,6 +282,9 @@ impl Project {
                     }
                 }
                 Edge::End => c.trim_tail(d, fps),
+            }
+            if let Some(a) = c.anim_loop.as_mut().filter(|_| follow) {
+                a.dur = a.phase + c.dur;
             }
         }
         if ripple {
@@ -327,6 +337,10 @@ impl Project {
                 p.keys.dedup_by_key(|k| k.frame);
             }
             c.dur = want;
+            if let Some(a) = c.anim_loop.as_mut().filter(|a| a.kind.once()) {
+                let k = |f: i64| (f as f64 * r).round() as i64;
+                (a.dur, a.phase) = (k(a.dur), k(a.phase));
+            }
             c.clamp_edges();
             let grow = self.tracks[t].clips[i].end() - old_end;
             let next = self.tracks[t].clips.get(i + 1).map(|n| n.start);
@@ -379,6 +393,10 @@ impl Project {
         f.start = at;
         f.dur = len;
         (f.fade_in, f.fade_out, f.trans_in, f.trans_out) = (0, 0, None, None);
+        (f.anim_in, f.anim_out) = (None, None);
+        if let Some(a) = &mut f.anim_loop {
+            a.phase += at - c.start;
+        }
         self.insert_gap(at, len);
         let nid = f.id;
         self.overwrite(t, f);

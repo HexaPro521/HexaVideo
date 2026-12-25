@@ -2,6 +2,7 @@
 //! ffmpeg that produces frames ahead of time.
 
 use super::*;
+use crate::mem::TIGHT;
 use crate::{ffmpeg, yuv};
 use crossbeam_channel::{Receiver, bounded};
 use std::collections::BTreeMap;
@@ -87,7 +88,7 @@ impl Source {
         };
         let yuv = (planar && raw).then_some(matrix);
         let bytes = if planar { yuv::size(w, h) } else { w * h * 4 };
-        let (tx, rx) = bounded(3);
+        let (tx, rx) = bounded(if TIGHT { 1 } else { 3 });
         std::thread::spawn(move || {
             loop {
                 let mut b = BYTES.take(bytes);
@@ -110,7 +111,8 @@ impl Source {
     }
 
     fn cache_limit(&self) -> i64 {
-        (256_000_000 / (self.key.w as i64 * self.key.h as i64 * 4)).clamp(4, 48)
+        let (bytes, least) = if TIGHT { (40_000_000, 2) } else { (256_000_000, 4) };
+        (bytes / (self.key.w as i64 * self.key.h as i64 * 4)).clamp(least, 48)
     }
 
     /// Advance the stream through `idx`; past the end the last frame repeats.
@@ -148,7 +150,8 @@ pub struct Pool {
     pub use_proxies: bool,
 }
 
-const MAX_SOURCES: usize = 12;
+const MAX_SOURCES: usize = if TIGHT { 6 } else { 12 };
+const MAX_IMAGES: usize = if TIGHT { 3 } else { 24 };
 
 impl Pool {
     /// Call once per rendered frame; streams used in the current tick aren't recycled.
@@ -286,7 +289,7 @@ impl Pool {
         c.arg("-i").arg(&m.path).args(["-map", &format!("0:{}", m.vstream), "-frames:v", "1", "-vf"]);
         c.args([&ffmpeg::rgba_filter(m, w, h), "-f", "rawvideo", "pipe:1"]);
         let px = ffmpeg::run(c).ok().filter(|p| p.len() == (w * h * 4) as usize)?;
-        while self.images.len() >= 24 {
+        while self.images.len() >= MAX_IMAGES {
             let old = self.images.iter().min_by_key(|(_, v)| v.0).map(|(k, _)| k.clone())?;
             self.images.remove(&old);
         }

@@ -1,6 +1,7 @@
 //! End-to-end checks against real files made by ffmpeg. Each test makes its
 //! own footage so they can run in parallel.
 
+use hexavideo::animate::{LoopKind, MoveKind, Pick};
 use hexavideo::audio::{Mixer, RATE};
 use hexavideo::compose::Renderer;
 use hexavideo::decode::Pool;
@@ -256,7 +257,7 @@ fn project_file_round_trip() {
     let c = &mut p.tracks[0].clips[0];
     c.effects.extend(hexavideo::effects::EffectKind::ALL.map(hexavideo::effects::Effect::new));
     c.x.set_key(3, 7.0);
-    let f = d.join("p.hexv");
+    let f = d.join("p.hexavideo");
     p.save(&f).unwrap();
     p.save(&f).unwrap();
     assert_eq!(Project::load(&f).unwrap(), p);
@@ -357,4 +358,72 @@ fn graphics_card_matches_processor() {
         q.tracks[0].clips[1].trans_in = Some(Transition { kind, dur: 12 });
         compare(&q, &format!("{kind:?}"));
     }
+    // Animations, of a video and a title, halfway through and near the end.
+    for a in MoveKind::ALL.map(Pick::In).into_iter().chain(LoopKind::ALL.map(Pick::Loop)) {
+        let mut q = p.clone();
+        for t in 1..3 {
+            a.put(&mut q.tracks[t].clips[0], 25.0);
+        }
+        compare(&q, &format!("{a:?}"));
+    }
+}
+
+#[test]
+fn animations_move_the_picture() {
+    let (w, h) = (200usize, 100usize);
+    let white = ClipKind::Solid { top: [255; 4], bottom: [255; 4] };
+    let mut p = Project { width: w as u32, height: h as u32, ..Default::default() };
+    p.set_fps(Fps::new(30, 1));
+    let id = p.place_generated("a", white, 0, 90);
+    p.clip_mut(id).unwrap().scale = 40.0.into();
+    let mut r = Renderer::default();
+    // How much of it can be seen, and where its middle is.
+    let mut look = |p: &Project, f: i64| {
+        let px = r.render(p, f, w, h, false);
+        let (mut n, mut x, mut y) = (0.0, 0.0, 0.0);
+        for (i, c) in px.chunks_exact(4).enumerate() {
+            let v = c[0] as f64 / 255.0;
+            (n, x, y) = (n + v, x + v * (i % w) as f64, y + v * (i / w) as f64);
+        }
+        if n < 1.0 { (0.0, 0.0, 0.0) } else { (n, x / n, y / n) }
+    };
+    let rest = look(&p, 45);
+    assert!((rest.0 - 3200.0).abs() < 5.0 && (rest.1 - 99.5).abs() < 0.1, "{rest:?}");
+    for k in MoveKind::ALL {
+        let mut q = p.clone();
+        Pick::In(k).put(q.clip_mut(id).unwrap(), 30.0);
+        Pick::Out(k).put(q.clip_mut(id).unwrap(), 30.0);
+        assert_eq!(look(&q, 45), rest, "{k:?} is over in the middle");
+        // In and out mirror each other.
+        for f in 0..12 {
+            let (a, b) = (look(&q, f), look(&q, 89 - f));
+            assert!((a.0 - b.0).abs() < 2.0 && (a.1 - b.1).abs() < 0.1 && (a.2 - b.2).abs() < 0.1, "{k:?} {f}: {a:?} {b:?}");
+        }
+        assert!(look(&q, 0).0 < 0.3 * rest.0, "{k:?} starts out of sight: {:?}", look(&q, 0));
+        let early = look(&q, 3);
+        let side = match k {
+            MoveKind::Left => early.1 < 80.0,
+            MoveKind::Right => early.1 > 119.0,
+            MoveKind::Top | MoveKind::Bounce => early.0 == 0.0 || early.2 < 40.0,
+            MoveKind::Bottom => early.2 > 59.0,
+            _ => true,
+        };
+        assert!(side, "{k:?} comes from the right side: {early:?}");
+    }
+    for k in LoopKind::ALL {
+        let mut q = p.clone();
+        Pick::Loop(k).put(q.clip_mut(id).unwrap(), 30.0);
+        let seen: Vec<_> = (0..90).map(|f| look(&q, f)).collect();
+        let moved = seen.iter().any(|s| (s.0 - rest.0).abs() > 100.0 || (s.1 - rest.1).abs() > 0.4 || (s.2 - rest.2).abs() > 0.4);
+        // Turning keeps both the size and the middle.
+        assert!(moved || matches!(k, LoopKind::Spin | LoopKind::Sway), "{k:?} does nothing");
+    }
+    // A typewriter shows letters one after another.
+    let mut q = Project { width: w as u32, height: h as u32, ..Default::default() };
+    q.set_fps(Fps::new(30, 1));
+    let t = TextProps { size: 30.0, ..Default::default() };
+    let id = q.place_generated("t", ClipKind::Text(Box::new(t)), 0, 90);
+    Pick::In(MoveKind::Typewriter).put(q.clip_mut(id).unwrap(), 30.0);
+    let seen: Vec<_> = [0, 15, 30, 60].map(|f| look(&q, f).0).to_vec();
+    assert!(seen.is_sorted() && seen[1] > 0.0 && seen[1] < seen[2] && seen[2] < seen[3], "{seen:?}");
 }

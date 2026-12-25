@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="panel">#1a1c22</color>
+    <color name="panel">#262628</color>
     <style name="App" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/panel</item>
-        <item name="android:colorAccent">#ffaa33</item>
+        <item name="android:colorAccent">#C48BFD</item>
         <item name="android:statusBarColor">@color/panel</item>
         <item name="android:navigationBarColor">@color/panel</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>

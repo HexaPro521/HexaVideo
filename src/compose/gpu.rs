@@ -6,6 +6,7 @@
 use super::{Quad, Src};
 use crate::decode::Img;
 use crate::effects::{self, ColorSetup, Effect, EffectKind, Lut};
+use crate::mem::TIGHT;
 use crate::model::TransitionKind;
 use crate::yuv;
 use eframe::wgpu;
@@ -101,10 +102,23 @@ pub fn limits(a: &wgpu::Adapter) -> wgpu::Limits {
     }
 }
 
+/// 32-bit Windows drivers hand misaligned data to the reports of debug builds,
+/// which stops the program.
+fn flags() -> wgpu::InstanceFlags {
+    let f = if TIGHT { wgpu::InstanceFlags::empty() } else { wgpu::InstanceFlags::from_build_config() };
+    f.with_env()
+}
+
 /// How the window should set up its device.
 pub fn window_setup() -> eframe::egui_wgpu::WgpuConfiguration {
     let mut c = eframe::egui_wgpu::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(n) = &mut c.wgpu_setup {
+        n.instance_descriptor.flags = flags();
+        // wgpu 30 lays out Direct3D 12 drawing pipelines for 64 bits only.
+        // Compute pipelines are fine, so pictures may still be made with it.
+        if TIGHT && cfg!(windows) && wgpu::Backends::from_env().is_none() {
+            n.instance_descriptor.backends = wgpu::Backends::VULKAN | wgpu::Backends::GL;
+        }
         let usual = n.device_descriptor.clone();
         n.device_descriptor = Arc::new(move |a| {
             let mut d = usual(a);
@@ -122,7 +136,7 @@ fn own_device() -> Option<Handles> {
     let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends,
-        flags: wgpu::InstanceFlags::from_build_config().with_env(),
+        flags: flags(),
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -142,16 +156,18 @@ impl Gpu {
         if mode == "off" {
             return None;
         }
-        let shared = WINDOW.get().cloned();
+        let api = |a: &wgpu::Adapter| match a.get_info().backend {
+            wgpu::Backend::Vulkan => Some("Vulkan"),
+            wgpu::Backend::Dx12 => Some("DirectX 12"),
+            wgpu::Backend::Metal => Some("Metal"),
+            _ => None,
+        };
+        // A window drawn with OpenGL leaves the pictures to a device of their own.
+        let shared = WINDOW.get().filter(|w| api(&w.0).is_some()).cloned();
         let is_shared = shared.is_some();
         let (adapter, device, queue) = shared.or_else(own_device)?;
         let info = adapter.get_info();
-        let api = match info.backend {
-            wgpu::Backend::Vulkan => "Vulkan",
-            wgpu::Backend::Dx12 => "DirectX 12",
-            wgpu::Backend::Metal => "Metal",
-            _ => return None,
-        };
+        let api = api(&adapter)?;
         if info.device_type == wgpu::DeviceType::Cpu && mode != "any" {
             return None;
         }
@@ -239,6 +255,9 @@ pub struct Readback {
 impl Readback {
     /// Wait for the frame and look at its bytes. `None` if the card failed.
     pub fn with<R>(self, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        if broken() {
+            return None;
+        }
         let wait = wgpu::PollType::Wait {
             submission_index: Some(self.index.clone()),
             timeout: Some(std::time::Duration::from_secs(20)),
@@ -313,7 +332,7 @@ const STORAGE: wgpu::BufferUsages =
     wgpu::BufferUsages::STORAGE.union(wgpu::BufferUsages::COPY_SRC).union(wgpu::BufferUsages::COPY_DST);
 
 /// Memory for pictures that might be used again.
-const KEEP: u64 = 256 << 20;
+const KEEP: u64 = if TIGHT { 48 << 20 } else { 256 << 20 };
 
 impl Compositor {
     pub fn new(gpu: &'static Gpu) -> Self {
@@ -415,7 +434,7 @@ impl Compositor {
                 self.idle.push(u.buf);
             }
         }
-        let extra = self.idle.len().saturating_sub(16);
+        let extra = self.idle.len().saturating_sub(if TIGHT { 6 } else { 16 });
         self.idle.drain(..extra);
         let c = self.half(w, h);
         self.in_place(Step::Fill, &c, &[[w as f32, h as f32, 0.0, 0.0], color]);

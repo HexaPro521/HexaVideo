@@ -206,7 +206,7 @@ fn attempt(p: &Project, s: &Settings, pr: &Progress) -> Result<()> {
         String::from_utf8_lossy(&v).into_owned()
     });
     // Write on another thread so rendering and encoding overlap.
-    let (tx, rx) = crossbeam_channel::bounded::<Output>(4);
+    let (tx, rx) = crossbeam_channel::bounded::<Output>(if crate::mem::TIGHT { 1 } else { 4 });
     let writer = std::thread::spawn(move || {
         for f in rx {
             let ok = match f {

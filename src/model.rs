@@ -1,6 +1,7 @@
 //! The project document: everything that is saved, undone and rendered.
 //! Timeline positions are whole frames at the project frame rate.
 
+use crate::animate::{Loop, Move};
 use crate::effects::Effect;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -444,6 +445,12 @@ pub struct Clip {
     pub fade_out: i64,
     pub trans_in: Option<Transition>,
     pub trans_out: Option<Transition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anim_in: Option<Move>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anim_out: Option<Move>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anim_loop: Option<Loop>,
 }
 
 impl Clip {
@@ -481,6 +488,9 @@ impl Clip {
             fade_out: 0,
             trans_in: None,
             trans_out: None,
+            anim_in: None,
+            anim_out: None,
+            anim_loop: None,
         }
     }
 
@@ -531,6 +541,9 @@ impl Clip {
             self.src_in = (self.src_in + d as f64 / fps * self.speed).max(0.0);
         }
         self.params_mut().into_iter().for_each(|p| p.shift(-d));
+        if let Some(a) = &mut self.anim_loop {
+            a.phase += d;
+        }
         self.clamp_edges();
     }
 
@@ -549,6 +562,12 @@ impl Clip {
         self.fade_out = self.fade_out.clamp(0, self.dur - self.fade_in);
         for t in [&mut self.trans_in, &mut self.trans_out].into_iter().flatten() {
             t.dur = t.dur.clamp(1, self.dur);
+        }
+        for a in [&mut self.anim_in, &mut self.anim_out].into_iter().flatten() {
+            a.dur = a.dur.clamp(1, self.dur);
+        }
+        if let Some(a) = &mut self.anim_loop {
+            a.dur = a.dur.max(1);
         }
     }
 }
@@ -706,6 +725,12 @@ impl Project {
             c.fade_out = conv(c.fade_out);
             for t in [&mut c.trans_in, &mut c.trans_out].into_iter().flatten() {
                 t.dur = conv(t.dur);
+            }
+            for a in [&mut c.anim_in, &mut c.anim_out].into_iter().flatten() {
+                a.dur = conv(a.dur);
+            }
+            if let Some(a) = &mut c.anim_loop {
+                (a.dur, a.phase) = (conv(a.dur), conv(a.phase));
             }
             c.params_mut().into_iter().for_each(|p| p.rescale(r));
             c.clamp_edges();

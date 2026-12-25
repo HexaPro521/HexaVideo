@@ -124,8 +124,11 @@ fn open(p: &Path) -> anyhow::Result<Conformed> {
     if f.metadata()?.len() < 4 {
         return Ok(Conformed { map: None, frames: 0, peaks: vec![] });
     }
+    #[cfg(target_pointer_width = "32")]
+    return Ok(Conformed::new(super::paged::Paged::open(f)?));
     // SAFETY: cache files are written under a temporary name, renamed when
     // complete and never modified afterwards.
+    #[cfg(not(target_pointer_width = "32"))]
     Ok(Conformed::new(unsafe { memmap2::Mmap::map(&f)? }))
 }
 

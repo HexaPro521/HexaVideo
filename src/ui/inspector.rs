@@ -114,6 +114,36 @@ fn transition_row(ui: &mut egui::Ui, label: &str, t: &mut Option<Transition>, ma
     });
 }
 
+/// Returns whether another animation was picked.
+fn animation_row<K: Copy + PartialEq>(
+    ui: &mut egui::Ui, label: &str, all: &[K], name: impl Fn(K) -> &'static str, now: Option<(K, &mut i64)>, max: i64, fps: f64,
+) -> Option<Option<K>> {
+    let mut picked = None;
+    row(ui, label, |ui| {
+        let kind = now.as_ref().map(|n| n.0);
+        let combo = egui::ComboBox::from_id_salt((label, "animation")).width(112.0).selected_text(kind.map_or("None", &name));
+        let combo = combo.show_ui(ui, |ui| {
+            if ui.selectable_label(kind.is_none(), "None").clicked() {
+                picked = Some(None);
+            }
+            for k in all {
+                if ui.selectable_label(kind == Some(*k), name(*k)).clicked() {
+                    picked = Some(Some(*k));
+                }
+            }
+        });
+        if let Some((_, dur)) = now {
+            let mut s = *dur as f64 / fps;
+            let d = DragValue::new(&mut s).speed(0.02).range(0.04..=max as f64 / fps).suffix(" s").max_decimals(2);
+            if named(ui.add(d), "Animation length").changed() {
+                *dur = ((s * fps).round() as i64).clamp(1, max.max(1));
+            }
+        }
+        combo.response
+    });
+    picked
+}
+
 impl App {
     pub(super) fn inspector_ui(&mut self, ui: &mut egui::Ui) {
         let Some(id) = self.primary() else {
@@ -132,6 +162,7 @@ impl App {
         let f = (self.playhead - c.start).clamp(0, c.dur - 1);
         let (pw, ph) = (self.p.width as f32, self.p.height as f32);
         let mut speed = None;
+        let mut animated = None;
 
         ui.horizontal(|ui| {
             named(ui.checkbox(&mut c.enabled, ""), "Enabled").on_hover_text("Enabled");
@@ -257,6 +288,33 @@ impl App {
                             }
                         });
                     }
+                    if !c.kind.is_audio() && !matches!(c.kind, ClipKind::Adjustment) {
+                        section(ui, "Animation", true, |ui| {
+                            use animate::Pick;
+                            let dur = c.dur;
+                            let now = c.anim_in.as_mut().map(|a| (a.kind, &mut a.dur));
+                            match animation_row(ui, "In", &MoveKind::ALL, |k| k.label(false), now, dur, fps) {
+                                Some(Some(k)) => animated = Some(Pick::In(k)),
+                                Some(None) => c.anim_in = None,
+                                None => {}
+                            }
+                            let now = c.anim_out.as_mut().map(|a| (a.kind, &mut a.dur));
+                            match animation_row(ui, "Out", &MoveKind::ALL, |k| k.label(true), now, dur, fps) {
+                                Some(Some(k)) => animated = Some(Pick::Out(k)),
+                                Some(None) => c.anim_out = None,
+                                None => {}
+                            }
+                            let now = c.anim_loop.as_mut().map(|a| (a.kind, &mut a.dur));
+                            match animation_row(ui, "Loop", &LoopKind::ALL, LoopKind::label, now, dur.max((fps * 60.0) as i64), fps) {
+                                Some(Some(k)) => animated = Some(Pick::Loop(k)),
+                                Some(None) => c.anim_loop = None,
+                                None => {}
+                            }
+                            if let Some(a) = animated {
+                                a.put(&mut c, fps);
+                            }
+                        });
+                    }
                     section(ui, "Fades and transitions", false, |ui| {
                         let (dur, audio) = (c.dur, c.kind.is_audio());
                         let (fin, fout) = (c.fade_in, c.fade_out);
@@ -294,6 +352,9 @@ impl App {
             }
         }
         self.p.tracks[t].clips[i] = c;
+        if let Some(a) = animated {
+            self.show_animation(id, a);
+        }
         if let Some((clip, i)) = self.lut_for.take() {
             self.pick(Pick::Lut(clip, i));
         }

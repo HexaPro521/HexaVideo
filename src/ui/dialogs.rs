@@ -30,6 +30,23 @@ pub enum Dialog {
 }
 
 impl Dialog {
+    /// Tells the kinds apart.
+    fn number(&self) -> i64 {
+        match self {
+            Dialog::Export => 0,
+            Dialog::Settings { .. } => 1,
+            Dialog::Shortcuts => 2,
+            Dialog::Unsaved(_) => 3,
+            Dialog::SaveAs(..) => 4,
+            Dialog::Projects => 5,
+            Dialog::DeleteProject(_) => 6,
+            Dialog::Recover(_) => 7,
+            Dialog::NoFfmpeg => 8,
+            Dialog::Done(_) => 9,
+            Dialog::Error(_) => 10,
+        }
+    }
+
     pub fn settings(p: &Project) -> Self {
         Dialog::Settings { w: p.width, h: p.height, fps: p.fps, bg: p.background }
     }
@@ -79,10 +96,16 @@ const SHORTCUTS: &[(&str, &str)] = &[
 impl App {
     pub(super) fn dialogs_ui(&mut self, ctx: &egui::Context) {
         self.export_progress(ctx);
+        self.dialog_ui(ctx);
+        motion::farewell(ctx, "exporting");
+        motion::farewell(ctx, "dialog");
+    }
+
+    fn dialog_ui(&mut self, ctx: &egui::Context) {
         let Some(d) = self.dialog.take() else { return };
         let mut keep = None;
         let quit_on_cancel = matches!(d, Dialog::Unsaved(_));
-        let r = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
+        let r = motion::modal(ctx, "dialog", d.number(), |ui| {
             ui.set_width(440f32.min(ctx.content_rect().width() - 40.0));
             keep = self.dialog_body(ui, d);
         });
@@ -186,7 +209,7 @@ impl App {
                 ui.add_space(8.0);
                 let mut go = false;
                 ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() {
+                    if hexa_ui::primary(ui, &hexa_ui::VIDEO, "Save").clicked() {
                         go = self.save(false);
                     }
                     go |= ui.button("Don't save").clicked();
@@ -305,7 +328,12 @@ impl App {
                 ui.heading("FFmpeg is needed");
                 ui.label("HexaVideo uses FFmpeg to read and write media, and could not find it. Install it by running this in a terminal, then press Check again:");
                 ui.add_space(4.0);
-                let cmd = if cfg!(windows) {
+                // The usual FFmpeg does not run on 32-bit Windows. A 32-bit program
+                // on 64-bit Windows can tell by this variable, and may use either.
+                let old = cfg!(target_pointer_width = "32") && std::env::var_os("PROCESSOR_ARCHITEW6432").is_none();
+                let cmd = if cfg!(windows) && old {
+                    "winget install Defisym.FFmpeg.GPL.8.1"
+                } else if cfg!(windows) {
                     "winget install Gyan.FFmpeg"
                 } else if cfg!(target_os = "macos") {
                     "brew install ffmpeg"
@@ -450,8 +478,7 @@ impl App {
         ui.label(RichText::new(format!("Length {}", self.p.timecode(range.1 - range.0))).color(theme::DIM));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            let b = egui::Button::new(RichText::new("Export...").strong().color(Color32::BLACK)).fill(theme::ACCENT);
-            if ui.add_enabled(range.1 > range.0, b).clicked() {
+            if ui.add_enabled_ui(range.1 > range.0, |ui| hexa_ui::primary(ui, &hexa_ui::VIDEO, "Export...")).inner.clicked() {
                 let name = format!("{}.{}", if self.path.is_some() { self.stem() } else { "video".into() }, format.ext());
                 let dir = self.path.as_ref().and_then(|p| p.parent());
                 if let Some(path) = platform::save_as(&name, format.label(), format.ext(), dir) {
@@ -480,7 +507,7 @@ impl App {
             }
             return;
         }
-        egui::Modal::new(egui::Id::unique("exporting")).show(ctx, |ui| {
+        motion::modal(ctx, "exporting", 0, |ui| {
             ui.set_width(400f32.min(ctx.content_rect().width() - 40.0));
             ui.heading("Exporting");
             let (d, t) = (r.progress.done.load(Relaxed), r.progress.total.load(Relaxed).max(1));

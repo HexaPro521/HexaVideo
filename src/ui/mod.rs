@@ -3,10 +3,12 @@
 mod dialogs;
 mod inspector;
 mod library;
+mod motion;
 mod theme;
 mod timeline;
 mod viewer;
 
+use crate::animate::{self, LoopKind, MoveKind};
 use crate::audio::{self, Player, Store};
 use crate::compose::Output;
 use crate::edit::{Copied, Edge, Selection};
@@ -43,6 +45,7 @@ pub enum Payload {
     Adjustment,
     Effect(EffectKind),
     Transition(TransitionKind),
+    Animate(animate::Pick),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -51,11 +54,13 @@ struct Prefs {
     recent: Vec<PathBuf>,
     proxies: bool,
     quality: f32,
+    /// Movement of the interface; follows the system until chosen.
+    motion: Option<bool>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { recent: vec![], proxies: true, quality: 0.0 }
+        Self { recent: vec![], proxies: true, quality: 0.0, motion: None }
     }
 }
 
@@ -82,6 +87,8 @@ pub struct App {
     pub playhead: i64,
     /// Playback speed while playing.
     playing: Option<f64>,
+    /// While showing off an animation: where to stop, and where to go then.
+    showing: Option<(i64, i64)>,
     looping: bool,
     pub view: View,
     pub tool: Tool,
@@ -171,6 +178,8 @@ impl App {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        let prefs: Prefs = prefs;
+        motion::set(ctx, prefs.motion.unwrap_or_else(|| !motion::unwanted()));
         let mut s = Self {
             p: (*p).clone(),
             live: p.clone(),
@@ -183,6 +192,7 @@ impl App {
             sel: Selection::new(),
             playhead: 0,
             playing: None,
+            showing: None,
             looping: false,
             view: View::default(),
             tool: Tool::Select,
@@ -364,7 +374,7 @@ impl App {
                 self.dialog = Some(Dialog::SaveAs(self.stem(), None));
                 false
             }
-            _ => match platform::save_as(&format!("{}.hexv", self.stem()), "HexaVideo project", "hexv", None) {
+            _ => match platform::save_as(&format!("{}.{}", self.stem(), platform::PROJECT_EXT), "HexaVideo project", platform::PROJECT_EXT, None) {
                 Some(p) => self.save_to(p),
                 None => false,
             },
@@ -470,7 +480,7 @@ impl App {
         for f in files {
             let ext = f.extension().unwrap_or_default().to_string_lossy().to_lowercase();
             match ext.as_str() {
-                "hexv" => return self.guarded(dialogs::Then::Open(Some(f))),
+                platform::PROJECT_EXT | "hexv" => return self.guarded(dialogs::Then::Open(Some(f))),
                 "srt" => self.import_srt(&f),
                 _ if self.p.media.iter().any(|m| m.path == f) => self.say("That file is already in the project."),
                 _ => self.jobs.import(f),
@@ -506,6 +516,7 @@ impl App {
         if rate > 0.0 && self.playhead >= end - 1 {
             self.playhead = 0;
         }
+        self.showing = None;
         self.player.play(self.secs(self.playhead) + 1e-6, rate);
         self.playing = Some(rate);
     }
@@ -513,10 +524,12 @@ impl App {
     pub fn stop(&mut self) {
         self.player.stop();
         self.playing = None;
+        self.showing = None;
     }
 
     pub fn seek(&mut self, f: i64) {
         self.playhead = f.max(0);
+        self.showing = None;
         if let Some(r) = self.playing {
             self.player.play(self.secs(self.playhead), r);
         }
@@ -525,6 +538,11 @@ impl App {
     fn advance(&mut self) {
         let Some(rate) = self.playing else { return };
         let f = (self.player.position() * self.p.fps.get()).floor() as i64;
+        if let Some((end, back)) = self.showing.filter(|s| f >= s.0) {
+            self.stop();
+            self.playhead = back.min(end);
+            return;
+        }
         let (a, b) = if self.looping { self.p.range() } else { (0, self.p.duration()) };
         if rate > 0.0 && f >= b {
             if self.looping && b > a {
@@ -733,6 +751,43 @@ impl App {
         if n == 0 {
             self.say("Select a clip with a picture first, or drag the effect onto one.");
         }
+    }
+
+    fn add_animation(&mut self, ids: &Selection, a: animate::Pick) {
+        let fps = self.p.fps.get();
+        let mut first = None;
+        for id in ids {
+            let moves = |c: &&mut Clip| !c.kind.is_audio() && !matches!(c.kind, ClipKind::Adjustment);
+            if let Some(c) = self.p.clip_mut(*id).filter(moves) {
+                a.put(c, fps);
+                first = first.or(Some(*id));
+            }
+        }
+        match first {
+            Some(id) => self.show_animation(id, a),
+            None => self.say("Select a video, picture or title first, or drag the animation onto one."),
+        }
+    }
+
+    /// Play the part of the clip where an animation happens, then stop where
+    /// the clip can be seen.
+    fn show_animation(&mut self, id: Id, a: animate::Pick) {
+        let Some(c) = self.p.clip(id) else { return };
+        let (start, end, was) = (c.start, c.end(), self.playhead);
+        let rest = (self.p.fps.get() * 0.3) as i64;
+        let (settled, leaving) = (start + c.anim_in.map_or(0, |a| a.dur), end - c.anim_out.map_or(0, |a| a.dur));
+        let back = if was >= settled && was < leaving { was } else { settled.min(leaving - 1).max(start) };
+        let (from, to) = match a {
+            animate::Pick::In(_) => (start, settled + rest),
+            animate::Pick::Out(_) => (leaving - rest, end),
+            animate::Pick::Loop(k) => {
+                let n = c.anim_loop.map_or(0, |a| a.dur * if k.once() { 1 } else { 2 });
+                (settled, settled + n.min((self.p.fps.get() * 4.0) as i64))
+            }
+        };
+        self.playhead = from.max(start);
+        self.play(1.0);
+        self.showing = Some((to.min(end) - 1, back));
     }
 
     /// Put a transition on the edge of a clip closest to `at`.
@@ -1008,10 +1063,10 @@ impl App {
             self.sel.clear();
         }
         if key(none, Key::Plus) || key(none, Key::Equals) {
-            self.view.zoom_by(1.4, self.playhead);
+            self.view.glide_by(1.4, self.playhead);
         }
         if key(none, Key::Minus) {
-            self.view.zoom_by(1.0 / 1.4, self.playhead);
+            self.view.glide_by(1.0 / 1.4, self.playhead);
         }
         if key(none, Key::Backslash) {
             self.view.fit_pending = true;
@@ -1083,7 +1138,7 @@ impl App {
                 }
                 if WEB && item(ui, "Download project file", "") {
                     match serde_json::to_vec_pretty(&self.p) {
-                        Ok(j) => drop(platform::save(Path::new(&format!("{}.hexv", self.stem())), &j)),
+                        Ok(j) => drop(platform::save(Path::new(&format!("{}.{}", self.stem(), platform::PROJECT_EXT)), &j)),
                         Err(e) => self.fail(e.to_string()),
                     }
                 }
@@ -1163,6 +1218,13 @@ impl App {
                 if item(ui, "Zoom to fit", "\\") {
                     self.view.fit_pending = true;
                 }
+                ui.separator();
+                let mut moving = motion::on(ui.ctx());
+                if ui.checkbox(&mut moving, "Interface animations").changed() {
+                    motion::set(ui.ctx(), moving);
+                    self.prefs.motion = Some(moving);
+                    self.save_prefs();
+                }
             });
             ui.menu_button("Help", |ui| {
                 if item(ui, "Keyboard shortcuts", "F1") {
@@ -1174,8 +1236,7 @@ impl App {
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let b = egui::Button::new(RichText::new("Export").strong().color(Color32::BLACK)).fill(theme::ACCENT);
-                if ui.add(b).clicked() {
+                if hexa_ui::primary_sized(ui, &hexa_ui::VIDEO, "Export", egui::vec2(64.0, 22.0)).clicked() {
                     self.dialog = Some(Dialog::Export);
                 }
                 let star = if self.dirty() { " *" } else { "" };
@@ -1284,10 +1345,20 @@ impl App {
             }
             if let Some((s, bad, t)) = &self.toast {
                 let life = if *bad { 12.0 } else { 5.0 };
-                if t.elapsed().as_secs_f32() < life {
+                let age = t.elapsed().as_secs_f32();
+                if age < life {
+                    let (come, go) = (age / 0.2, (life - age) / 0.4);
+                    let k = if motion::on(ui.ctx()) { come.min(go).min(1.0) } else { 1.0 };
+                    let was = ui.opacity();
+                    ui.multiply_opacity(k);
                     ui.colored_label(if *bad { theme::ERROR } else { theme::ACCENT }, s.lines().next().unwrap_or(""))
                         .on_hover_text(s);
-                    ui.ctx().request_repaint_after_secs(1.0);
+                    ui.set_opacity(was);
+                    if k < 1.0 {
+                        ui.ctx().request_repaint();
+                    } else {
+                        ui.ctx().request_repaint_after_secs((life - 0.4 - age).clamp(0.02, 1.0));
+                    }
                 } else {
                     self.toast = None;
                 }
@@ -1407,13 +1478,16 @@ impl App {
     /// Tabs and phone apps vanish without notice, so keep the backup fresh.
     #[cfg(target_arch = "wasm32")]
     fn autosave(&mut self) {
-        if self.autosaved.0.elapsed().as_secs() < 2 {
-            return;
-        }
-        self.autosaved.0 = Instant::now();
         if Arc::ptr_eq(&self.autosaved.1, &self.live) {
             return;
         }
+        // Not on every change, but without waiting for something else to draw.
+        let wait = 2.0 - self.autosaved.0.elapsed().as_secs_f32();
+        if wait > 0.0 {
+            self.jobs_ctx().request_repaint_after_secs(wait);
+            return;
+        }
+        self.autosaved.0 = Instant::now();
         self.autosaved.1 = self.live.clone();
         let (file, last) = (disk::app_file("autosave.hexv"), disk::app_file("last"));
         let path = self.path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1456,23 +1530,38 @@ impl App {
             tabs.push((Sheet::Inspector, "Adjust"));
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.spacing_mut().button_padding.x = 1.0;
-            let n = tabs.len() as f32;
-            let w = (ui.available_width() - 2.0 * (n - 1.0)) / n;
+            // Longer names get more room.
+            let share = |name: &str| name.len() as f32 + 4.0;
+            let room = ui.available_width() - 2.0 * (tabs.len() - 1) as f32;
+            let unit = room / tabs.iter().map(|t| share(t.1)).sum::<f32>();
             ui.horizontal(|ui| {
-                for (s, name) in tabs {
+                let (mut places, mut chosen) = (vec![], None);
+                for (i, (s, name)) in tabs.into_iter().enumerate() {
                     let on = self.sheet == Some(s);
+                    let w = unit * share(name);
                     let text = RichText::new(name).size(12.0);
                     let b = egui::Button::selectable(on, text).truncate().min_size(egui::vec2(w, 34.0));
-                    if ui.add_sized([w, 34.0], b).clicked() {
+                    let r = ui.add_sized([w, 34.0], b);
+                    if r.clicked() {
                         self.sheet = (!on).then_some(s);
                     }
+                    places.push(r.rect);
+                    if self.sheet == Some(s) {
+                        chosen = Some(i);
+                    }
                 }
+                motion::underline(ui, "sheets", &places, chosen);
             });
         });
         let busy = self.toast.is_some() || !self.jobs.active().is_empty() || Store::global().pending() > 0;
         if busy {
             egui::Panel::bottom("status").frame(pad(3)).show(ui, |ui| self.status(ui));
         }
+        let which = match self.sheet {
+            None => 0,
+            Some(Sheet::Library(t)) => 1 + t as i64,
+            Some(Sheet::Inspector) => 9,
+        };
         let sheet = |s: &mut Self, ui: &mut egui::Ui| match s.sheet {
             Some(Sheet::Library(t)) => {
                 s.library.tab = t;
@@ -1484,13 +1573,18 @@ impl App {
         let half = ((size.y - 90.0) * if wide { 0.5 } else { 0.55 }).max(120.0);
         if wide && self.sheet.is_some() {
             let w = (size.x * 0.42).min(380.0);
-            egui::Panel::right("side").resizable(false).exact_size(w).frame(pad(6)).show(ui, |ui| sheet(self, ui));
+            egui::Panel::right("side").resizable(false).exact_size(w).frame(pad(6)).show(ui, |ui| motion::enter(ui, "sheet", which, egui::vec2(0.0, 24.0), |ui| sheet(self, ui)));
         }
         let below = egui::Panel::bottom("lower").resizable(false).exact_size(half);
         if !wide && self.sheet.is_some() {
-            below.frame(pad(6)).show(ui, |ui| sheet(self, ui));
+            below.frame(pad(6)).show(ui, |ui| motion::enter(ui, "sheet", which, egui::vec2(0.0, 24.0), |ui| sheet(self, ui)));
         } else {
-            below.frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| self.timeline_ui(ui));
+            // Beside an open sheet the timeline never went away.
+            let key = if wide { 0 } else { which };
+            let name = if wide { "timeline" } else { "sheet" };
+            below
+                .frame(egui::Frame::new().fill(theme::BG))
+                .show(ui, |ui| motion::enter(ui, name, key, egui::Vec2::ZERO, |ui| self.timeline_ui(ui)));
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| self.viewer_ui(ui));
     }
@@ -1531,8 +1625,10 @@ impl App {
         if self.fullscreen {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ui, |ui| self.viewer_ui(ui));
         } else if self.compact {
+            hexa_ui::strip(ui, &hexa_ui::VIDEO);
             self.compact_ui(ui, size);
         } else {
+            hexa_ui::strip(ui, &hexa_ui::VIDEO);
             egui::Panel::top("menu").frame(pad(5)).show(ui, |ui| self.menu(ui));
             egui::Panel::bottom("status").frame(pad(4)).show(ui, |ui| self.status(ui));
             egui::Panel::bottom("timeline")
@@ -1552,7 +1648,10 @@ impl App {
                 .default_size(310.0)
                 .size_range(260.0..=560.0)
                 .frame(pad(8))
-                .show(ui, |ui| self.inspector_ui(ui));
+                .show(ui, |ui| {
+                    let key = self.primary().map_or(0, |i| i as i64);
+                    motion::enter(ui, "inspector", key, egui::Vec2::ZERO, |ui| self.inspector_ui(ui))
+                });
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(theme::BG))
                 .show(ui, |ui| self.viewer_ui(ui));

@@ -1,3 +1,4 @@
+pub mod animate;
 pub mod audio;
 pub mod compose;
 pub mod decode;

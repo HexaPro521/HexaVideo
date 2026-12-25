@@ -8,7 +8,11 @@ pub struct Recycler<T: 'static>(Mutex<Vec<Vec<T>>>);
 pub static BYTES: Recycler<u8> = Recycler(Mutex::new(Vec::new()));
 pub static PIXELS: Recycler<[f32; 4]> = Recycler(Mutex::new(Vec::new()));
 
-const KEEP: usize = 8;
+/// A 32-bit program can only address 2 to 4 GB, so it keeps less around.
+/// (Browsers have limits of their own.)
+pub const TIGHT: bool = cfg!(all(target_pointer_width = "32", not(target_arch = "wasm32")));
+
+const KEEP: usize = if TIGHT { 3 } else { 8 };
 
 impl<T: Copy + Default> Recycler<T> {
     /// A buffer of `n` items with unspecified contents.

@@ -112,7 +112,7 @@ function have(path, file) {
 async function take(kind, list) {
   for (const f of list) {
     const ext = f.name.split('.').pop().toLowerCase();
-    const k = kind === 'media' && ext === 'hexv' ? 'project' : kind === 'media' && ext === 'srt' ? 'srt' : kind;
+    const k = kind === 'media' && (ext === 'hexavideo' || ext === 'hexv') ? 'project' : kind === 'media' && ext === 'srt' ? 'srt' : kind;
     if (k === 'media' || k.startsWith('relink')) {
       if (k !== 'media') editor.on_picked(k, []);
       const path = `media/${f.size.toString(36)}-${(f.lastModified || 0).toString(36)}/${f.name}`;

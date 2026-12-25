@@ -5,21 +5,23 @@
 <title>HexaVideo</title>
 <meta name="description" content="A video editor that runs in your browser. Your files stay on your device.">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#1a1c22">
+<meta name="theme-color" content="#262628">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-192.png">
 <style>
-  html, body { margin: 0; height: 100%; background: #111216; color: #d6dae2; overflow: hidden; overscroll-behavior: none;
+  html, body { margin: 0; height: 100%; background: #1b1b1d; color: #e4e4e7; overflow: hidden; overscroll-behavior: none;
     font: 15px/1.5 system-ui, sans-serif; }
   body { box-sizing: border-box; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
   canvas { display: block; width: 100%; height: 100%; touch-action: none; outline: none; }
+  /* Netlify's free plan adds a badge at the bottom, where small screens have their tabs. */
+  @media (max-width: 859px), (max-height: 519px) { body:has(#nl-badge-frame) canvas { height: calc(100% - 64px); } }
   #loading, #crash:not([hidden]) { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px;
-    background: #111216; text-align: center; padding: 24px; }
+    background: #1b1b1d; text-align: center; padding: 24px; }
   #loading img { width: 72px; }
   #crash h1 { font-size: 20px; margin: 0; } #crash p { margin: 0; max-width: 46ch; }
-  #why { color: #8e95a3; font-size: 13px; }
-  button { font: inherit; padding: 8px 18px; border: 0; border-radius: 6px; background: #ffaa33; color: #000; }
+  #why { color: #a1a1aa; font-size: 13px; }
+  button { font: inherit; padding: 8px 18px; border: 0; border-radius: 6px; background: linear-gradient(135deg, #D09BFF, #6B21A8); color: #fff; }
 </style>
 </head>
 <body>

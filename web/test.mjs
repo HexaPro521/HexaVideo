@@ -7,7 +7,7 @@ import path from 'node:path';
 import puppeteer from 'puppeteer-core';
 import { serve } from './serve.mjs';
 
-const out = path.resolve('../target/web-test');
+const out = path.resolve(import.meta.dirname, '../target/web-test');
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
 const ff = (...a) => execFileSync('ffmpeg', ['-v', 'error', '-y', ...a]);
@@ -25,7 +25,7 @@ ff('-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30:d=4', '-f', 'lavfi', '-i', 'sin
 ff('-f', 'lavfi', '-i', 'color=red:s=400x300', '-frames:v', '1', at('red.png'));
 
 const server = await serve(0);
-const url = `http://localhost:${server.address().port}/`;
+const url = process.env.TEST_URL ?? `http://localhost:${server.address().port}/`;
 const browser = await puppeteer.launch({ channel: 'chrome', userDataDir: at('profile') });
 
 async function visit(viewport) {
@@ -53,7 +53,10 @@ const state = async (p) => {
 };
 const clips = (s, kind) => s.tracks.filter((t) => t.kind === kind).flatMap((t) => t.clips);
 const choose = async (p, click, files) => {
-  const [c] = await Promise.all([p.waitForFileChooser({ timeout: 5000 }), click()]);
+  const wait = p.waitForFileChooser({ timeout: 9000 });
+  await sleep(300); // until Chrome reports choosers
+  await click();
+  const c = await wait;
   await c.accept(files);
 };
 async function download(name) {
@@ -73,8 +76,11 @@ const info = (f) => JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-count_f
 // ------------------------------------------------------------------ desktop
 let p = await visit({ width: 1400, height: 860 });
 await choose(p, () => p.mouse.click(40, 86), [at('clip.mp4'), at('red.png')]);
-await sleep(1500);
-await p.mouse.click(150, 130, { count: 2 });
+// Loading the decoder can take a busy computer a while, and the picture may be first.
+let ready = null;
+for (let i = 0; i < 12 && ready?.media.length !== 2; i++) ready = await state(p);
+const row = Math.max(0, ready?.media.findIndex((m) => m.name === 'clip.mp4') ?? 0);
+await p.mouse.click(150, 130 + 61 * row, { count: 2 });
 let s = await state(p);
 check('import and place', s?.media.length === 2 && clips(s, 'Video').length === 1 && clips(s, 'Audio').length === 1);
 check('project follows the first clip', s?.width === 640 && s?.height === 360 && clips(s, 'Video')[0].dur === 120);
@@ -121,6 +127,9 @@ check('title, undo and redo', clips(s, 'Video').some((c) => c.kind.Text));
 // A demanding project, rendered here and by the desktop program.
 const v = clips(s, 'Video').filter((c) => c.kind.Video);
 v[1].trans_in = { kind: 'Dissolve', dur: 20 };
+v[1].anim_loop = { kind: 'Sway', dur: 40, phase: 0 };
+v[1].anim_out = { kind: 'Spin', dur: 15 };
+clips(s, 'Video').find((c) => c.kind.Text).anim_in = { kind: 'Bounce', dur: 30 };
 v[0].x = { value: 0, keys: [{ frame: 0, value: 0, ease: 'Linear' }, { frame: 40, value: 120, ease: 'Linear' }] };
 fs.writeFileSync(at('hard.hexv'), JSON.stringify(s));
 await p.mouse.click(17, 15);
@@ -139,7 +148,7 @@ await p.mouse.click(1373, 15);
 await sleep(500);
 await p.mouse.click(...exportButton);
 fs.renameSync(await download('video.mp4'), at('web.mp4'));
-execFileSync('../target/release/hexavideo.exe', ['export', at('hard.hexv'), at('desk.mp4')]);
+execFileSync(path.resolve(import.meta.dirname, '../target/release/hexavideo.exe'), ['export', at('hard.hexv'), at('desk.mp4')]);
 const both = psnr(at('web.mp4'), at('desk.mp4'), '[0:v]settb=1/30,setpts=N[a];[1:v]settb=1/30,setpts=N[b];[a][b]psnr');
 check('same picture as the desktop program', both.min > 26, `avg ${both.avg} dB, worst ${both.min}`);
 const loud = (f) => +/mean_volume: (\S+)/.exec(spawnSync('ffmpeg', ['-i', f, '-af', 'volumedetect', '-vn', '-f', 'null', '-'], { encoding: 'utf8' }).stderr)?.[1];
@@ -205,6 +214,13 @@ await shot(5);
 await tap(200, 150);
 await tap(370, 838); // Adjust
 await shot(6);
+await tap(250, 838); // Animate
+await shot('animate');
+await tap(...JSON.parse(process.env.RISE_AT ?? '[300,477]'));
+await sleep(1500);
+await shot('animated');
+s = await state(p);
+check('phone: tapping an animation adds it', clips(s, 'Video').filter((x) => x.anim_in?.kind === 'Rise').length === 1);
 await p.setViewport({ width: 860, height: 400, deviceScaleFactor: 1, hasTouch: true, isMobile: true });
 await sleep(1000);
 await shot(7);

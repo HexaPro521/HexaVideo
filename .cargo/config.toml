@@ -8,3 +8,7 @@ rustflags = ["-C", "target-feature=+simd128"]
 # Runs on PCs without the Visual C++ runtime.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# 32-bit programs get 2 GB of memory unless they say they can handle 4.
+[target.i686-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/LARGEADDRESSAWARE"]

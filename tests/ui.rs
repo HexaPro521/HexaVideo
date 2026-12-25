@@ -96,6 +96,8 @@ fn editing_session() {
         (&mut setup, gpu::window_setup().wgpu_setup)
     {
         n.device_descriptor = ours.device_descriptor;
+        n.instance_descriptor.flags = ours.instance_descriptor.flags;
+        n.instance_descriptor.backends = ours.instance_descriptor.backends;
     }
     let window = egui_kittest::wgpu::create_render_state(setup, eframe::egui_wgpu::RendererOptions::PREDICTABLE);
     gpu::share(&window);
@@ -109,6 +111,8 @@ fn editing_session() {
     let ctx = h.ctx.clone();
     *h.state_mut() = App::new(&ctx, None);
     h.state_mut().window = Some(window);
+    // Whatever this computer prefers, test with movement.
+    ctx.all_styles_mut(|s| s.animation_time = 0.12);
     h.run_steps(3);
     shot(&mut h, "1-empty");
     println!("pictures are made with: {:?}", gpu::describe());
@@ -127,6 +131,7 @@ fn editing_session() {
     }
     wait(&mut h, "placing", |a| a.p.duration() > 0);
     assert_eq!((spans(&h, 0), spans(&h, 2)), (vec![(0, 200)], vec![(0, 200)]));
+    settle(&mut h, 300); // The timeline zooms to show all of it.
 
     // Split with the keyboard, then remove the middle and close the gap.
     h.state_mut().seek(50);
@@ -204,6 +209,22 @@ fn editing_session() {
     assert_eq!(h.state().p.tracks[0].clips[1].effects.len(), 1);
     shot(&mut h, "3-effect");
 
+    // An animation from the library plays once, then the title is in place.
+    h.get_by_label("Animate").click();
+    h.run_steps(3);
+    let title = h.state().p.tracks[1].clips[0].id;
+    h.state_mut().sel = [title].into();
+    h.get_by_label("Drop and bounce").click();
+    h.run_steps(2);
+    let a = h.state().p.tracks[1].clips[0].anim_in.expect("animation was added");
+    assert_eq!((a.kind, a.dur), (hexavideo::animate::MoveKind::Bounce, 25));
+    let start = h.state().p.tracks[1].clips[0].start;
+    settle(&mut h, 200);
+    shot(&mut h, "4-animate");
+    wait(&mut h, "showing the animation", |a| a.playhead == start + 25);
+    settle(&mut h, 300);
+    assert_eq!(h.state().playhead, start + 25, "it stops there");
+
     // Playback follows the clock and stops at the end.
     h.state_mut().seek(0);
     h.key_press(Key::Space);
@@ -213,7 +234,7 @@ fn editing_session() {
     assert!((f - want).abs() < 8.0, "at frame {f}, expected about {want:.1}");
     wait(&mut h, "end of playback", |a| a.playhead == a.p.duration() - 1);
 
-    for (key, name) in [(Key::E, "4-export"), (Key::F1, "5-keys")] {
+    for (key, name) in [(Key::E, "5-export"), (Key::F1, "6-keys")] {
         let m = if key == Key::E { Modifiers::COMMAND } else { Modifiers::NONE };
         h.key_press_modifiers(m, key);
         h.run_steps(3);

@@ -3,6 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
+/// The app's own file type. Older versions called it `.hexv`, and files the program keeps for
+/// itself still have that name, so that those of older versions are found.
+pub const PROJECT_EXT: &str = hexa_ui::VIDEO.ext;
+
 pub const WEB: bool = cfg!(target_arch = "wasm32");
 
 /// Why files are being chosen.
@@ -44,7 +48,7 @@ impl Pick {
                 "mxf", "gif", "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus", "wma", "aiff", "png", "jpg", "jpeg",
                 "bmp", "webp", "tif", "tiff", "heic", "avif",
             ],
-            Pick::Project => &["hexv"],
+            Pick::Project => &[PROJECT_EXT, "hexv"],
             Pick::Srt => &["srt"],
             Pick::Lut(..) => &["cube"],
         }
@@ -68,7 +72,7 @@ pub fn pick(what: Pick) -> Option<Vec<PathBuf>> {
 pub fn pick(what: Pick) -> Option<Vec<PathBuf>> {
     let accept = match what {
         Pick::Media | Pick::Relink(_) => "video/*,audio/*,image/*,.mkv,.mov".into(),
-        _ => format!(".{}", what.extensions()[0]),
+        _ => what.extensions().iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(","),
     };
     crate::web::pick(&what.tag(), &accept, what == Pick::Media);
     None

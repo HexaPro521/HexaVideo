@@ -1,6 +1,7 @@
 //! The compositor: turns a project and a frame number into a picture. Preview
 //! and export both go through here, so they always agree.
 
+use crate::animate;
 use crate::decode::{Img, Pool};
 use crate::effects::{self, Buf, Effect, Px};
 use crate::mem::BYTES;
@@ -175,10 +176,11 @@ pub fn fit(p: &Project, w: u32, h: u32) -> f32 {
 /// Decode size: no larger than what ends up on screen, in coarse steps so that
 /// animated scaling doesn't restart the decoder.
 fn decode_size(p: &Project, m: &Media, c: &Clip, unit: f32) -> (u32, u32) {
-    let need = fit(p, m.width, m.height) * c.scale.max().max(1.0) / 100.0 * unit;
+    let peak = animate::peak_zoom(c);
+    let need = fit(p, m.width, m.height) * c.scale.max().max(1.0) / 100.0 * unit * peak;
     let k = [0.125f32, 0.25, 0.375, 0.5, 0.75].into_iter().find(|k| *k >= need * 0.98);
     // An exact match with the output avoids resampling twice in the common case.
-    let k = if c.scale.animated() || need > 1.0 { k.unwrap_or(1.0) } else { need.max(0.01) };
+    let k = if c.scale.animated() || peak > 1.0 || need > 1.0 { k.unwrap_or(1.0) } else { need.max(0.01) };
     let even = |v: u32| (((v as f32 * k) / 2.0).round() as u32 * 2).max(2);
     if k >= 1.0 { (m.width.max(2), m.height.max(2)) } else { (even(m.width), even(m.height)) }
 }
@@ -289,7 +291,10 @@ impl Renderer {
         let (cw, ch) = canvas.size();
         let unit = cw as f32 / p.width as f32;
         let fps = p.fps.get();
-        let mut opacity = c.opacity.at(local) / 100.0 * tr.opacity;
+        // An adjustment layer covers the frame: there is nothing to move.
+        let moves = !matches!(c.kind, ClipKind::Adjustment);
+        let an = if moves { animate::motion(c, local) } else { animate::STILL };
+        let mut opacity = c.opacity.at(local) / 100.0 * tr.opacity * an.opacity;
         if c.fade_in > 0 && local < c.fade_in as f64 {
             opacity *= ((local + 0.5) / c.fade_in as f64) as f32;
         }
@@ -329,8 +334,8 @@ impl Renderer {
                 (Src::Img(img), m.width as f32 * f, m.height as f32 * f)
             }
             ClipKind::Text(t) => {
-                let k = (c.scale.max() / 100.0).clamp(0.25, 4.0);
-                let reveal = t.reveal.at(local) / 100.0;
+                let k = (c.scale.max() / 100.0 * animate::peak_zoom(c)).clamp(0.25, 4.0);
+                let reveal = t.reveal.at(local) / 100.0 * an.letters;
                 let img = self.text.render(t, p.width, unit * k, reveal);
                 let (w, h) = (img.w as f32 / (unit * k), img.h as f32 / (unit * k));
                 (Src::Img(img), w, h)
@@ -338,25 +343,26 @@ impl Renderer {
             ClipKind::Solid { top, bottom } => (Src::Solid(*top, *bottom), p.width as f32, p.height as f32),
             ClipKind::Adjustment | ClipKind::Audio { .. } => return,
         };
-        let scale = (c.scale.at(local) / 100.0 * tr.zoom).max(0.0);
+        let scale = (c.scale.at(local) / 100.0 * tr.zoom * an.zoom).max(0.0);
         if scale < 1e-4 {
             return;
         }
         // Radii of effects are given in on-screen pixels, whatever the clip's scale.
         let src_w = if let Src::Img(i) = &src { i.w } else { cw };
         let fx_unit = src_w as f32 / dw / scale.max(0.01);
-        dw *= scale * unit;
+        dw *= scale * unit * an.squash;
         dh *= scale * unit;
 
         // Inverse mapping from canvas pixels to 0..1 source coordinates.
-        let (sn, cs) = c.rotation.at(local).to_radians().sin_cos();
-        let (ax, ay) = (c.anchor_x.at(local) * scale * unit, c.anchor_y.at(local) * scale * unit);
-        let cx = cw as f32 * (0.5 + tr.shift[0]) + c.x.at(local) * unit;
-        let cy = ch as f32 * (0.5 + tr.shift[1]) + c.y.at(local) * unit;
+        let (sn, cs) = (c.rotation.at(local) + an.turn).to_radians().sin_cos();
+        let (ax, ay) = (c.anchor_x.at(local) * scale * unit * an.squash, c.anchor_y.at(local) * scale * unit);
+        let cx = cw as f32 * (0.5 + tr.shift[0] + an.shift[0]) + c.x.at(local) * unit;
+        let cy = ch as f32 * (0.5 + tr.shift[1] + an.shift[1]) + c.y.at(local) * unit;
         let crop = [0, 1, 2, 3].map(|i| (c.crop[i].at(local) / 100.0).clamp(0.0, 1.0));
         // Edges of the visible part, in pixels relative to the picture's centre.
         let (l, t) = ((crop[0] - 0.5) * dw, (crop[1] - 0.5) * dh);
         let (r, b) = ((0.5 - crop[2]) * dw, (0.5 - crop[3]) * dh);
+        let r = l + (r - l) * an.shown;
         if r <= l || b <= t {
             return;
         }
@@ -380,8 +386,8 @@ impl Renderer {
         let q = Quad {
             cx, cy, sn, cs, ax, ay, dw, dh, l, t, r, b, area, flip_h, flip_v, opacity, blend, tint: tr.tint, wipe: tr.wipe,
         };
-        // The blur of a transition, in project pixels.
-        let soft = tr.blur * p.width as f32;
+        // The blur of a transition or animation, in project pixels.
+        let soft = tr.blur.max(an.blur) * p.width as f32;
         match canvas {
             Canvas::Cpu(canvas) => {
                 let mut src = src;
