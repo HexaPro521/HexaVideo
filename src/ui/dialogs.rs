@@ -16,6 +16,8 @@ pub enum Dialog {
     Export,
     Settings { w: u32, h: u32, fps: Fps, bg: [u8; 3] },
     Shortcuts,
+    /// The markers, with their names.
+    Chapters,
     Unsaved(Then),
     /// Browser only: name for the project, and what to do once it is saved.
     SaveAs(String, Option<Then>),
@@ -44,6 +46,7 @@ impl Dialog {
             Dialog::NoFfmpeg => 8,
             Dialog::Done(_) => 9,
             Dialog::Error(_) => 10,
+            Dialog::Chapters => 11,
         }
     }
 
@@ -202,6 +205,47 @@ impl App {
                 ui.add_space(8.0);
                 open &= !ui.button("Close").clicked();
                 open.then_some(Dialog::Shortcuts)
+            }
+            Dialog::Chapters => {
+                ui.heading("Markers and chapters");
+                ui.label("Video sites make chapters from this list when it is in the description.");
+                ui.add_space(6.0);
+                let (mut go, mut gone) = (None, None);
+                let times: Vec<String> = self.p.markers.iter().map(|m| self.p.timecode(m.frame)).collect();
+                egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() - 220.0).show(ui, |ui| {
+                    for (i, (m, t)) in self.p.markers.iter_mut().zip(&times).enumerate() {
+                        ui.horizontal(|ui| {
+                            if ui.button(RichText::new(t).monospace()).on_hover_text("Go there").clicked() {
+                                go = Some(m.frame);
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("Remove").clicked() {
+                                    gone = Some(i);
+                                }
+                                let r = ui.add(egui::TextEdit::singleline(&mut m.name).desired_width(f32::INFINITY));
+                                ui.ctx().accesskit_node_builder(r.id, |a| a.set_label(format!("Name of marker {}", i + 1)));
+                            });
+                        });
+                    }
+                });
+                if times.is_empty() {
+                    ui.weak("There are no markers yet. Press M to set one at the playhead.");
+                }
+                if let Some(f) = go {
+                    self.seek(f);
+                }
+                if let Some(i) = gone {
+                    self.p.markers.remove(i);
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!times.is_empty(), egui::Button::new("Copy chapters")).clicked() {
+                        ui.ctx().copy_text(crate::srt::chapters(&self.p));
+                        self.say("The chapters are copied.");
+                    }
+                    open &= !ui.button("Close").clicked();
+                });
+                open.then_some(Dialog::Chapters)
             }
             Dialog::Unsaved(then) => {
                 ui.heading("Save changes?");

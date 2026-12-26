@@ -1221,6 +1221,9 @@ impl App {
                 if item(ui, "Add / remove marker", "M") {
                     self.toggle_marker();
                 }
+                if item(ui, "Markers and chapters...", "") {
+                    self.dialog = Some(Dialog::Chapters);
+                }
                 if item(ui, "Set in point", "I") {
                     self.p.in_point = Some(self.playhead);
                 }

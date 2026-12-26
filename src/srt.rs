@@ -73,6 +73,23 @@ fn stamp(s: f64) -> String {
     format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
 }
 
+/// The markers as a list of chapters, as video sites read it from a description. It must begin at 0:00.
+pub fn chapters(p: &Project) -> String {
+    let fps = p.fps.get();
+    let time = |f: i64| {
+        let s = (f as f64 / fps + 1e-6) as i64;
+        if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+    };
+    let mut out = String::new();
+    if p.markers.first().is_some_and(|m| m.frame as f64 >= fps) {
+        out += "0:00 Start\n";
+    }
+    for m in &p.markers {
+        out += &format!("{} {}\n", time(m.frame), m.name.trim());
+    }
+    out
+}
+
 /// All titles on one track as SRT.
 pub fn export(p: &Project, track: &Track) -> String {
     let fps = p.fps.get();
@@ -91,6 +108,18 @@ pub fn export(p: &Project, track: &Track) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn markers_become_chapters() {
+        let mut p = Project::default();
+        assert_eq!(chapters(&p), "");
+        let fps = p.fps.get();
+        for (s, n) in [(65.0, "Trip"), (3725.0, " Home ")] {
+            p.markers.push(Marker { frame: (s * fps).round() as i64, name: n.into(), color: [0; 3] });
+        }
+        assert_eq!(chapters(&p), "0:00 Start\n1:05 Trip\n1:02:05 Home\n");
+        p.markers[0].frame = 0;
+        assert_eq!(chapters(&p), "0:00 Trip\n1:02:05 Home\n");
+    }
     #[test]
     fn round_trip() {
         let c = parse("\u{feff}1\r\n00:00:01,500 --> 00:00:03,000\r\n<i>Hello</i>\r\nworld\r\n\r\n2\n00:01:00,000 --> 00:01:02,000 X1:1\nTwo\n");
