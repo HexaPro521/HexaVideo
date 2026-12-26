@@ -234,6 +234,30 @@ fn editing_session() {
     assert!((f - want).abs() < 8.0, "at frame {f}, expected about {want:.1}");
     wait(&mut h, "end of playback", |a| a.playhead == a.p.duration() - 1);
 
+    // Markers get names, and become a list of chapters.
+    h.state_mut().seek(50);
+    h.key_press(Key::M);
+    h.run_steps(3);
+    h.get_all_by_label("Timeline").find(|n| n.rect().bottom() < 40.0).unwrap().click();
+    h.run_steps(20);
+    h.get_by_label_contains("Markers and chapters...").click();
+    h.run_steps(20);
+    h.get_by_label("Name of marker 1").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(egui::Event::Text("Bridge".into()));
+    h.run_steps(3);
+    shot(&mut h, "7-chapters");
+    assert_eq!(hexavideo::srt::chapters(&h.state().p), "0:00 Start\n0:02 Bridge\n");
+    h.get_by_label("Copy chapters").click();
+    h.run_steps(3);
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    assert!(h.state().p.markers.is_empty());
+    h.key_press(Key::Escape);
+    h.run_steps(20);
+    assert!(h.state().dialog.is_none());
+
     for (key, name) in [(Key::E, "5-export"), (Key::F1, "6-keys")] {
         let m = if key == Key::E { Modifiers::COMMAND } else { Modifiers::NONE };
         h.key_press_modifiers(m, key);
