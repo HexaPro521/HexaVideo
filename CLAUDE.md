@@ -24,3 +24,5 @@ It is one of the Hexa apps, which look and work alike. `README.md` says what it 
 - Releases and the website are made only with `Software\release.ps1`. Raise the version in `Cargo.toml` first.
 - Commit every finished change once its tests pass. Push and publish only when asked.
 - The `target` folder holds only build output.
+- The code is public, under 0BSD (`LICENSE`): commit no private data, addresses or keys. After changing a library or font, run
+  `python -X utf8 Shared/licence/make.py <App>` in the `Software` folder, which renews `THIRD-PARTY.txt`.

@@ -2,6 +2,7 @@
 name = "hexavideo"
 version = "0.6.0"
 edition = "2024"
+license = "0BSD"
 description = "HexaVideo - a non-linear video editor for Windows, Linux, macOS, the web and Android"
 
 [dependencies]
