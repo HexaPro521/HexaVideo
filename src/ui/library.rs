@@ -31,6 +31,7 @@ pub struct State {
     group: usize,
     /// Small pictures of the shapes.
     shapes: HashMap<ShapeKind, egui::TextureHandle>,
+    paths: HashMap<paths::PathPick, egui::TextureHandle>,
 }
 
 pub fn elide(s: &str, max: usize) -> String {
@@ -140,6 +141,7 @@ impl App {
                     ("Adjustment layer", Payload::Adjustment),
                 ];
                 cards.extend(ShapeKind::ALL.map(|k| (k.label(), Payload::Shape(k))));
+                cards.extend(paths::PathPick::all().map(|k| (k.label(), Payload::Path(k))));
                 self.cards(ui, cards);
             }
         }
@@ -165,8 +167,12 @@ impl App {
                         demo(ui, box_, a, resp.hovered());
                         middle.x += 17.0;
                     }
-                    if let Payload::Shape(k) = payload {
-                        let t = self.library.shapes.entry(k).or_insert_with(|| sample(ui.ctx(), k));
+                    let icon = match payload {
+                        Payload::Shape(k) => Some(self.library.shapes.entry(k).or_insert_with(|| sample(ui.ctx(), k))),
+                        Payload::Path(k) => Some(self.library.paths.entry(k).or_insert_with(|| k.sample(ui.ctx()))),
+                        _ => None,
+                    };
+                    if let Some(t) = icon {
                         let at = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), t.resolution_vec2() / 3.0);
                         ui.painter().image(t.id(), at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                         middle.x += 14.0;
@@ -192,6 +198,7 @@ impl App {
         match p {
             Payload::Title => self.add_title(at),
             Payload::Shape(k) => self.add_shape(at, k),
+            Payload::Path(k) => self.add_path(at, k),
             Payload::Solid => self.add_solid(at),
             Payload::Adjustment => self.add_adjustment(at),
             Payload::Effect(k) => self.add_effect(&self.sel.clone(), k),

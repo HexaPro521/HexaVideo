@@ -168,6 +168,67 @@ impl TextRenderer {
 
         finish(out, w, h)
     }
+
+    /// The letters of a text one by one, to be set along a path. `size` is in project pixels.
+    pub fn letters(&mut self, t: &TextProps, size: f32, scale: f32) -> Vec<crate::path::Sprite> {
+        let px = (size * scale).max(1.0);
+        let mut buf = Buffer::new(&mut self.fonts, Metrics::new(px, px * 1.2));
+        buf.set_wrap(Wrap::None);
+        buf.set_size(None, None);
+        let attrs = Attrs::new()
+            .family(Family::Name(&t.font))
+            .weight(if t.bold { Weight::BOLD } else { Weight::NORMAL })
+            .style(if t.italic { Style::Italic } else { Style::Normal })
+            .letter_spacing(t.letter_spacing / t.size.max(1.0));
+        buf.set_text(&t.text.replace('\n', " "), &attrs, Shaping::Advanced, None);
+        buf.shape_until_scroll(&mut self.fonts, false);
+        let glyphs: Vec<_> = buf.layout_runs().flat_map(|r| r.glyphs.iter().cloned().collect::<Vec<_>>()).collect();
+        let long = glyphs.iter().map(|g| g.x + g.w).fold(0.0, f32::max);
+        let outline = (t.outline / t.size.max(1.0) * px).max(0.0);
+        let base = Color::rgba(t.color[0], t.color[1], t.color[2], 255);
+        let mut out = vec![];
+        for g in glyphs {
+            let p = g.physical((0.0, 0.0), 1.0);
+            let mut dots = vec![];
+            self.swash.with_pixels(&mut self.fonts, p.cache_key, base, |x, y, c| {
+                if c.a() > 0 {
+                    dots.push((p.x + x, p.y + y, c));
+                }
+            });
+            let pad = outline.ceil() as i32 + 1;
+            let (Some(x0), Some(x1)) = (dots.iter().map(|d| d.0).min(), dots.iter().map(|d| d.0).max()) else { continue };
+            let (y0, y1) = (dots.iter().map(|d| d.1).min().unwrap(), dots.iter().map(|d| d.1).max().unwrap());
+            let (w, h) = ((x1 - x0 + 1 + 2 * pad) as usize, (y1 - y0 + 1 + 2 * pad) as usize);
+            let mut fill = vec![[0f32; 4]; w * h];
+            for (x, y, c) in dots {
+                let a = c.a() as f32 / 255.0;
+                let src = [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, 1.0].map(|v| v * a);
+                over(&mut fill[(y - y0 + pad) as usize * w + (x - x0 + pad) as usize], src);
+            }
+            let mut all = vec![[0f32; 4]; w * h];
+            if outline > 0.05 {
+                let c = col(t.outline_color);
+                all.iter_mut().zip(dilate(&fill, w, h, outline)).for_each(|(p, a)| over(p, c.map(|v| v * a)));
+            }
+            let a = t.color[3] as f32 / 255.0;
+            all.iter_mut().zip(&fill).for_each(|(p, f)| over(p, f.map(|v| v * a)));
+            let Some(mut m) = tiny_skia::Pixmap::new(w as u32, h as u32) else { continue };
+            for (o, p) in m.data_mut().chunks_exact_mut(4).zip(&all) {
+                let a = (p[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                (0..3).for_each(|i| o[i] = ((p[i].clamp(0.0, 1.0) * 255.0 + 0.5) as u8).min(a));
+                o[3] = a;
+            }
+            let mid = g.x + g.w / 2.0;
+            let off = [(x0 - pad) as f32 + w as f32 / 2.0 - mid, (y0 - pad) as f32 + h as f32 / 2.0];
+            out.push(crate::path::Sprite {
+                img: Arc::new(m),
+                k: scale,
+                off: off.map(|v| v / scale),
+                along: Some((mid / scale, long / scale)),
+            });
+        }
+        out
+    }
 }
 
 /// Lay a blurred copy of the coverage under everything drawn later.

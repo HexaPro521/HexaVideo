@@ -383,6 +383,7 @@ pub enum ClipKind {
     Image { media: Id },
     Text(Box<TextProps>),
     Shape(Box<crate::shape::ShapeProps>),
+    Path(Box<crate::path::PathProps>),
     /// Vertical gradient from the first colour to the second.
     Solid { top: [u8; 4], bottom: [u8; 4] },
     /// Applies its effects to everything composited below it.
@@ -452,6 +453,9 @@ pub struct Clip {
     pub anim_out: Option<Move>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anim_loop: Option<Loop>,
+    /// Moves along a path clip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<crate::path::Follow>,
 }
 
 impl Clip {
@@ -492,6 +496,7 @@ impl Clip {
             anim_in: None,
             anim_out: None,
             anim_loop: None,
+            follow: None,
         }
     }
 
@@ -522,9 +527,102 @@ impl Clip {
         match &mut self.kind {
             ClipKind::Text(t) => v.push(&mut t.reveal),
             ClipKind::Shape(s) => v.extend(s.params_mut()),
+            ClipKind::Path(s) => v.extend(s.named_params().into_iter().map(|p| p.1)),
+            _ => {}
+        }
+        v.extend(self.follow.as_mut().map(|f| &mut f.at));
+        v
+    }
+
+    /// Everything that can have keyframes, with the name of its lane. Values
+    /// that only make sense together share one.
+    pub fn named_params(&mut self) -> Vec<(String, &mut Param)> {
+        let mut v: Vec<(String, &mut Param)> = vec![];
+        let mut add = |n: &str, p| v.push((n.to_string(), p));
+        add("Position X", &mut self.x);
+        add("Position Y", &mut self.y);
+        add("Scale", &mut self.scale);
+        add("Rotation", &mut self.rotation);
+        add("Opacity", &mut self.opacity);
+        add("Anchor X", &mut self.anchor_x);
+        add("Anchor Y", &mut self.anchor_y);
+        add("Volume", &mut self.volume);
+        add("Pan", &mut self.pan);
+        for (n, p) in ["Crop left", "Crop top", "Crop right", "Crop bottom"].into_iter().zip(&mut self.crop) {
+            add(n, p);
+        }
+        if let Some(f) = &mut self.follow {
+            add("Along the path", &mut f.at);
+        }
+        let kinds: Vec<_> = self.effects.iter().map(|e| e.kind).collect();
+        for (i, e) in self.effects.iter_mut().enumerate() {
+            let before = kinds[..i].iter().filter(|k| **k == e.kind).count();
+            let n = if before > 0 { format!("{} {}", e.kind.label(), before + 1) } else { e.kind.label().to_string() };
+            let names = e.kind.specs();
+            v.extend(e.params.iter_mut().enumerate().map(|(j, p)| (format!("{n}: {}", names.get(j).map_or("", |d| d.name)), p)));
+        }
+        match &mut self.kind {
+            ClipKind::Text(t) => v.push(("Reveal".into(), &mut t.reveal)),
+            ClipKind::Shape(s) => {
+                let n = ["Width", "Height", "Outline", "Round corners", "Drawn"];
+                v.extend(n.into_iter().map(String::from).zip(s.params_mut()));
+            }
+            ClipKind::Path(s) => v.extend(s.named_params()),
             _ => {}
         }
         v
+    }
+
+    /// The parameters of one lane.
+    pub fn lane(&mut self, name: &str) -> Vec<&mut Param> {
+        self.named_params().into_iter().filter(|p| p.0 == name).map(|p| p.1).collect()
+    }
+
+    /// Move keyframes of a lane by `d` frames, inside the clip. Others in their way give way.
+    pub fn move_keys(&mut self, name: &str, frames: &[i64], d: i64) {
+        let end = self.dur;
+        for p in self.lane(name) {
+            let (moved, mut rest): (Vec<Key>, Vec<Key>) = p.keys.iter().partition(|k| frames.contains(&k.frame));
+            for mut k in moved {
+                k.frame = (k.frame + d).clamp(0, end);
+                rest.retain(|r| r.frame != k.frame);
+                rest.push(k);
+            }
+            rest.sort_by_key(|k| k.frame);
+            p.keys = rest;
+        }
+    }
+
+    pub fn remove_keys(&mut self, name: &str, frames: &[i64]) {
+        for p in self.lane(name) {
+            for f in frames {
+                if p.key_at(*f).is_some() {
+                    p.toggle_key(*f);
+                }
+            }
+        }
+    }
+
+    pub fn ease_keys(&mut self, name: &str, frames: &[i64], e: Ease) {
+        for k in self.lane(name).into_iter().flat_map(|p| &mut p.keys) {
+            if frames.contains(&k.frame) {
+                k.ease = e;
+            }
+        }
+    }
+
+    /// The part after a cut does not appear again, and the part before it does not leave.
+    pub fn cut_at_start(&mut self) {
+        (self.trans_in, self.fade_in, self.anim_in) = (None, 0, None);
+        if let ClipKind::Path(s) = &mut self.kind {
+            s.elements.iter_mut().for_each(|e| e.show_in = e.show_in.filter(|_| e.with_line));
+        }
+    }
+    pub fn cut_at_end(&mut self) {
+        (self.trans_out, self.fade_out, self.anim_out) = (None, 0, None);
+        if let ClipKind::Path(s) = &mut self.kind {
+            s.elements.iter_mut().for_each(|e| e.show_out = e.show_out.filter(|_| e.with_line));
+        }
     }
 
     /// Frames (relative to the clip) that carry any keyframe.
@@ -546,6 +644,9 @@ impl Clip {
         self.params_mut().into_iter().for_each(|p| p.shift(-d));
         if let Some(a) = &mut self.anim_loop {
             a.phase += d;
+        }
+        if let ClipKind::Path(s) = &mut self.kind {
+            s.phase += d;
         }
         self.clamp_edges();
     }
@@ -734,6 +835,9 @@ impl Project {
             }
             if let Some(a) = &mut c.anim_loop {
                 (a.dur, a.phase) = (conv(a.dur), conv(a.phase));
+            }
+            if let ClipKind::Path(s) = &mut c.kind {
+                s.phase = conv(s.phase);
             }
             c.params_mut().into_iter().for_each(|p| p.rescale(r));
             c.clamp_edges();

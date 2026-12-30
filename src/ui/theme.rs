@@ -45,7 +45,7 @@ mod tests {
         let ctx = eframe::egui::Context::default();
         ctx.set_fonts(super::with_icons(Default::default()));
         ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
-        let src = concat!(include_str!("mod.rs"), include_str!("viewer.rs"), include_str!("inspector.rs"), include_str!("library.rs"), include_str!("timeline.rs"));
+        let src = concat!(include_str!("mod.rs"), include_str!("viewer.rs"), include_str!("inspector.rs"), include_str!("library.rs"), include_str!("timeline.rs"), include_str!("paths.rs"), include_str!("keys.rs"));
         let icons: std::collections::BTreeSet<char> = src.chars().filter(|c| !c.is_ascii()).collect();
         assert!(icons.contains(&'▶'));
         let id = eframe::egui::FontId::proportional(14.0);

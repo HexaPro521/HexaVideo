@@ -17,6 +17,21 @@ sound is cut with it. The time closes up only where no other track has something
 
 **Timeline > Markers and chapters...** names the markers and copies them as a list of chapters for video sites.
 
+## Paths
+
+**Create** has ready-made paths, and the **Path** tool (P) draws one: click for corners, drag for curves, click the first point to close it.
+
+- **Border path** follows the outline of the selected title, shape, picture or video, and moves with it. For videos it is their frame.
+- **Ring** and **Coil on an axis** go around the selected clip, and their far side passes behind it.
+- **Trajectory:** drag the points of a drawn path; double-click the line to add one. **Keyframe trajectory** remembers where they are,
+  so the path can change over time. **Change to points** makes a drawn path out of a border or ring.
+- **Line start** and **Line end** choose which part is drawn. **Draw in**, **Draw out** and **Run** animate them.
+- **Along the path** puts shapes, pictures or the letters of a text on it. They appear and disappear one after another, or with the line.
+- **Follow** (in the settings of any other clip with a picture) moves that clip along a path.
+
+**Keyframes** above the timeline shows those of the selected clip, one lane per value. Drag them, double-click a lane to add one, press
+Del to remove them, and right-click for the motion between them.
+
 ## Layout
 
 | File | Purpose |
@@ -25,6 +40,7 @@ sound is cut with it. The time closes up only where no other track has something
 | `decode.rs`, `yuv.rs`, `ffmpeg.rs` | Frame-accurate video access through ffmpeg processes |
 | `compose.rs`, `effects.rs`, `text.rs` | The picture; preview and export share this code |
 | `shape.rs` | Drawn shapes: settings, outlines and rendering |
+| `path.rs` | Paths: geometry, outlines of pictures, things along them, drawing |
 | `animate.rs` | Ready-made In, Out and Loop animations; plain functions of time |
 | `audio.rs` | Sound cache, mixer, playback and the master clock |
 | `engine.rs`, `jobs.rs` | Preview thread; imports, thumbnails and proxies |
@@ -40,6 +56,7 @@ The cache and proxy folders can be deleted at any time.
 
 `tests/pipeline.rs` checks frame accuracy, colour and sync against generated
 footage. `tests/ui.rs` operates the real interface and leaves pictures in `target/shots`.
+`tests/paths.rs` does the same for paths and keyframe lanes.
 `tests/motion.rs` checks that the interface moves, ends up in the right place and then stops drawing.
 `cargo run --release --example bench -- footage.mp4 out_folder` measures speed.
 

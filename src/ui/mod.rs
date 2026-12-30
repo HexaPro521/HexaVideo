@@ -2,8 +2,10 @@
 
 mod dialogs;
 mod inspector;
+mod keys;
 mod library;
 mod motion;
+mod paths;
 mod theme;
 mod timeline;
 mod viewer;
@@ -28,6 +30,7 @@ use std::sync::Arc;
 use web_time::Instant;
 
 pub use dialogs::Dialog;
+pub use paths::PathPick;
 pub use timeline::View;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -35,6 +38,7 @@ pub enum Tool {
     Select,
     Razor,
     Slip,
+    Path,
 }
 
 /// Things that can be dragged onto the timeline.
@@ -43,6 +47,7 @@ pub enum Payload {
     Media(Id),
     Title,
     Shape(ShapeKind),
+    Path(PathPick),
     Solid,
     Adjustment,
     Effect(EffectKind),
@@ -111,6 +116,10 @@ pub struct App {
     boxes: Vec<(Id, [[f32; 2]; 4])>,
     render_ms: f32,
     viewer: viewer::State,
+    paths: paths::State,
+    keys: keys::State,
+    /// Where the keyframe lanes were last drawn.
+    pub keys_area: Option<egui::Rect>,
     library: library::State,
     strips: HashMap<PathBuf, StripTex>,
     strips_asked: HashSet<PathBuf>,
@@ -213,6 +222,9 @@ impl App {
             boxes: vec![],
             render_ms: 0.0,
             viewer: Default::default(),
+            paths: Default::default(),
+            keys: Default::default(),
+            keys_area: None,
             library: Default::default(),
             strips: HashMap::new(),
             strips_asked: HashSet::new(),
@@ -329,6 +341,7 @@ impl App {
         self.suggested = "Untitled".into();
         self.sheet = None;
         self.view = View::default();
+        (self.paths, self.keys) = (Default::default(), Default::default());
         self.missing_checked = None;
         self.asked = None;
         self.export = Default::default();
@@ -644,6 +657,13 @@ impl App {
         }
     }
 
+    /// Delete what was chosen last: keyframes, a point of a path, or clips.
+    fn remove(&mut self, ripple: bool) {
+        if !self.delete_node() && !self.delete_keys() {
+            self.delete(ripple);
+        }
+    }
+
     fn delete(&mut self, ripple: bool) {
         let s = self.linked();
         if ripple { self.p.ripple_delete(&s) } else { self.p.delete(&s) }
@@ -947,6 +967,9 @@ impl App {
         let none = Modifiers::NONE;
         // More specific combinations come first: egui matches loosely on shift.
         let key = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        if self.tool == Tool::Path && (key(none, Key::Enter) || key(none, Key::Escape)) {
+            self.finish_pen();
+        }
         if key(ctrl | shift, Key::S) {
             self.save(true);
         }
@@ -995,10 +1018,10 @@ impl App {
             }
         }
         if key(shift, Key::Delete) || key(shift, Key::Backspace) {
-            self.delete(true);
+            self.remove(true);
         }
         if key(none, Key::Delete) || key(none, Key::Backspace) {
-            self.delete(false);
+            self.remove(false);
         }
         if key(none, Key::Space) {
             if self.playing.is_some() { self.stop() } else { self.play(1.0) }
@@ -1064,6 +1087,9 @@ impl App {
         }
         if key(none, Key::Y) {
             self.tool = Tool::Slip;
+        }
+        if key(none, Key::P) {
+            self.add_path(self.playhead, PathPick::Pen);
         }
         if key(none, Key::N) {
             self.snap = !self.snap;
@@ -1207,6 +1233,7 @@ impl App {
                     self.add_solid(self.playhead);
                 }
                 ui.menu_button("Add shape", |ui| self.shape_menu(ui));
+                ui.menu_button("Add path", |ui| self.path_menu(ui));
                 if item(ui, "Add adjustment layer", "") {
                     self.add_adjustment(self.playhead);
                 }

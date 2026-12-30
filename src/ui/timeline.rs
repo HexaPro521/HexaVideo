@@ -18,7 +18,7 @@ pub struct View {
     pub rects: Vec<(Id, Rect)>,
     width: f32,
     drag: Option<Drag>,
-    snapped: Option<i64>,
+    pub(super) snapped: Option<i64>,
     /// On the way to another part or scale.
     glide: Option<Glide>,
     /// Where each clip was drawn last; none before the first time.
@@ -123,6 +123,7 @@ fn clip_color(k: &ClipKind) -> Color32 {
         ClipKind::Audio { .. } => Color32::from_rgb(34, 98, 84),
         ClipKind::Text(_) => Color32::from_rgb(150, 82, 56),
         ClipKind::Shape(_) => Color32::from_rgb(140, 104, 40),
+        ClipKind::Path(_) => Color32::from_rgb(54, 112, 108),
         ClipKind::Solid { .. } => Color32::from_rgb(96, 98, 112),
         ClipKind::Adjustment => Color32::from_rgb(132, 62, 104),
     }
@@ -142,8 +143,9 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(8.0, 4.0))), |ui| self.toolbar(ui));
 
         let ruler = Rect::from_min_max(pos2(full.left() + self.head(), bar.bottom()), pos2(full.right(), bar.bottom() + RULER));
-        let area = Rect::from_min_max(ruler.left_bottom(), full.max);
-        let heads = Rect::from_min_max(pos2(full.left(), ruler.bottom()), pos2(area.left(), full.bottom()));
+        let keys = self.keys_height(full.bottom() - ruler.bottom());
+        let area = Rect::from_min_max(ruler.left_bottom(), full.max - vec2(0.0, keys));
+        let heads = Rect::from_min_max(pos2(full.left(), ruler.bottom()), pos2(area.left(), area.bottom()));
         if area.width() < 20.0 || area.height() < 10.0 {
             return;
         }
@@ -246,13 +248,19 @@ impl App {
         self.interact(ui, &resp, &rresp, area, &rows);
         self.drop_target(ui, &resp, area, &rows);
 
+        self.keys_area = None;
+        if keys > 0.0 {
+            self.keys_ui(ui, Rect::from_min_max(pos2(full.left(), area.bottom()), full.max), area);
+        }
+
         // Playhead and snap line on top of everything.
-        let p = ui.painter_at(area.union(ruler));
+        let long = Rect::from_min_max(area.min, pos2(area.right(), full.bottom()));
+        let p = ui.painter_at(long.union(ruler));
         if let Some(f) = self.view.snapped {
-            p.vline(self.fx(area, f), area.y_range(), Stroke::new(1.0, theme::ACCENT));
+            p.vline(self.fx(area, f), long.y_range(), Stroke::new(1.0, theme::ACCENT));
         }
         let x = self.fx(area, self.playhead);
-        p.vline(x, ruler.top() + 12.0..=area.bottom(), Stroke::new(1.5, theme::PLAYHEAD));
+        p.vline(x, ruler.top() + 12.0..=long.bottom(), Stroke::new(1.5, theme::PLAYHEAD));
         let y = ruler.top() + 10.0;
         p.add(egui::Shape::convex_polygon(
             vec![pos2(x - 6.0, y), pos2(x + 6.0, y), pos2(x + 6.0, y + 7.0), pos2(x, y + 14.0), pos2(x - 6.0, y + 7.0)],
@@ -313,7 +321,7 @@ impl App {
         all
     }
 
-    fn fx(&self, area: Rect, f: i64) -> f32 {
+    pub(super) fn fx(&self, area: Rect, f: i64) -> f32 {
         area.left() + f as f32 * self.view.zoom - self.view.x
     }
 
@@ -342,7 +350,7 @@ impl App {
                     self.split_at_playhead();
                 }
                 if b(ui, any, "Delete") {
-                    self.delete(false);
+                    self.remove(false);
                 }
                 if b(ui, any, "Ripple delete") {
                     self.delete(true);
@@ -356,6 +364,7 @@ impl App {
                 if named(ui.button("+"), "Zoom in").clicked() {
                     self.view.glide_by(1.6, self.playhead);
                 }
+                self.keys_button(ui);
                 if b(ui, any, "Duplicate") {
                     self.duplicate();
                 }
@@ -387,10 +396,11 @@ impl App {
                 (Tool::Select, "Select", "Move and trim clips (V)"),
                 (Tool::Razor, "Razor", "Click a clip to cut it (C)"),
                 (Tool::Slip, "Slip", "Drag to shift the footage inside a clip (Y)"),
+                (Tool::Path, "Path", "Draw a path in the picture (P)"),
             ] {
                 let r = ui.selectable_label(self.tool == t, n).on_hover_text(h);
                 if r.clicked() {
-                    self.tool = t;
+                    if t == Tool::Path { self.add_path(self.playhead, paths::PathPick::Pen) } else { self.tool = t }
                 }
                 if self.tool == t {
                     chosen = Some(places.len());
@@ -406,7 +416,7 @@ impl App {
             }
             if ui.button("Delete").on_hover_text("Del. Shift+Del closes the gap").clicked() {
                 let ripple = ui.input(|i| i.modifiers.shift);
-                self.delete(ripple);
+                self.remove(ripple);
             }
             if ui.button("Title").on_hover_text("Add a title at the playhead (T)").clicked() {
                 self.add_title(self.playhead);
@@ -415,6 +425,7 @@ impl App {
             if ui.button("Marker").on_hover_text("Add or remove a marker (M)").clicked() {
                 self.toggle_marker();
             }
+            self.keys_button(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Fit").on_hover_text("Show the whole timeline (\\)").clicked() {
                     self.view.fit_pending = true;
@@ -434,7 +445,7 @@ impl App {
         });
     }
 
-    fn scroll(&mut self, ui: &egui::Ui, zone: Rect, max_y: f32) {
+    pub(super) fn scroll(&mut self, ui: &egui::Ui, zone: Rect, max_y: f32) {
         self.view.y = self.view.y.clamp(0.0, max_y.max(0.0));
         let Some(q) = ui.ctx().pointer_hover_pos().filter(|q| zone.contains(*q)) else { return };
         if !ui.rect_contains_pointer(zone) {
@@ -815,6 +826,10 @@ impl App {
         let links = |s: &Self, id: Id| -> Selection {
             if mods.alt { [id].into() } else { s.p.with_links(&[id].into()) }
         };
+        if resp.clicked() || resp.drag_started() {
+            // From here on Delete means the clip again.
+            (self.keys.sel, self.paths.node) = (None, None);
+        }
         if resp.clicked() {
             let q = resp.interact_pointer_pos().unwrap_or_default();
             let hit = self.hit(area, rows, q);
@@ -1021,7 +1036,7 @@ impl App {
         let row = rows.iter().find(|(_, r)| r.y_range().contains(q.y)).copied();
         let hit = self.hit(area, rows, q).map(|h| h.1);
         let p = ui.painter_at(area);
-        let placing = matches!(*hover, Payload::Media(_) | Payload::Title | Payload::Shape(_) | Payload::Solid | Payload::Adjustment);
+        let placing = matches!(*hover, Payload::Media(_) | Payload::Title | Payload::Shape(_) | Payload::Path(_) | Payload::Solid | Payload::Adjustment);
         let mut at = raw;
         if placing {
             let len = match &*hover {
@@ -1057,6 +1072,7 @@ impl App {
             }
             Payload::Title => self.add_title(at),
             Payload::Shape(k) => self.add_shape(at, *k),
+            Payload::Path(k) => self.add_path(at, *k),
             Payload::Solid => self.add_solid(at),
             Payload::Adjustment => self.add_adjustment(at),
             Payload::Effect(k) => {
@@ -1080,7 +1096,7 @@ impl App {
     }
 }
 
-fn tip(ui: &egui::Ui, q: Pos2, s: &str) {
+pub(super) fn tip(ui: &egui::Ui, q: Pos2, s: &str) {
     let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drag-tip")));
     let g = p.layout_no_wrap(s.into(), FontId::monospace(12.0), theme::TEXT);
     let r = Rect::from_min_size(q + vec2(14.0, -30.0), g.size() + vec2(12.0, 8.0));

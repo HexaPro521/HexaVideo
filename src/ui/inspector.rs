@@ -4,7 +4,7 @@ use super::*;
 use egui::{DragValue, vec2};
 
 /// One animatable value: a label, a number and a keyframe button.
-fn param(ui: &mut egui::Ui, label: &str, p: &mut Param, frame: i64, range: (f32, f32), default: f32, suffix: &str) {
+pub(super) fn param(ui: &mut egui::Ui, label: &str, p: &mut Param, frame: i64, range: (f32, f32), default: f32, suffix: &str) {
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(vec2(104.0, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.set_min_width(104.0);
@@ -66,7 +66,7 @@ fn param(ui: &mut egui::Ui, label: &str, p: &mut Param, frame: i64, range: (f32,
     });
 }
 
-fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> egui::Response) {
+pub(super) fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> egui::Response) {
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(vec2(104.0, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.set_min_width(104.0);
@@ -76,7 +76,7 @@ fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> egui::
     });
 }
 
-fn section(ui: &mut egui::Ui, name: &str, open: bool, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn section(ui: &mut egui::Ui, name: &str, open: bool, add: impl FnOnce(&mut egui::Ui)) {
     egui::CollapsingHeader::new(RichText::new(name).strong()).default_open(open).show_unindented(ui, |ui| {
         add(ui);
         ui.add_space(4.0);
@@ -238,6 +238,7 @@ impl App {
         let (pw, ph) = (self.p.width as f32, self.p.height as f32);
         let mut speed = None;
         let mut animated = None;
+        let (mut to_points, mut around) = (false, None);
 
         ui.horizontal(|ui| {
             named(ui.checkbox(&mut c.enabled, ""), "Enabled").on_hover_text("Enabled");
@@ -255,6 +256,9 @@ impl App {
                     }
                     if let ClipKind::Shape(s) = &mut c.kind {
                         section(ui, "Shape", true, |ui| shape_ui(ui, s, f, fps));
+                    }
+                    if let ClipKind::Path(s) = &mut c.kind {
+                        to_points = self.path_ui(ui, s, f, c.dur);
                     }
                     if let ClipKind::Solid { top, bottom } = &mut c.kind {
                         section(ui, "Color", true, |ui| {
@@ -283,7 +287,9 @@ impl App {
                                     })
                                     .response
                                 });
-                                ui.horizontal(|ui| {
+                                let path = matches!(c.kind, ClipKind::Path(_));
+                                if !path {
+                                    ui.horizontal(|ui| {
                                     ui.toggle_value(&mut c.flip_h, "Flip H");
                                     ui.toggle_value(&mut c.flip_v, "Flip V");
                                     if let Some(m) = c.kind.media().and_then(|m| self.p.media(m)) {
@@ -299,10 +305,12 @@ impl App {
                                             c.scale = (100.0 / fit).into();
                                         }
                                     }
-                                });
+                                    });
+                                }
                             }
                         });
-                        if !matches!(c.kind, ClipKind::Adjustment) {
+                        if !matches!(c.kind, ClipKind::Adjustment | ClipKind::Path(_)) {
+                            section(ui, "Path", c.follow.is_some(), |ui| around = self.follow_ui(ui, &mut c, f));
                             section(ui, "Crop", false, |ui| {
                                 for (i, n) in ["Left", "Top", "Right", "Bottom"].into_iter().enumerate() {
                                     param(ui, n, &mut c.crop[i], f, (0.0, 100.0), 0.0, " %");
@@ -430,6 +438,14 @@ impl App {
             }
         }
         self.p.tracks[t].clips[i] = c;
+        if to_points {
+            self.to_points(id);
+        }
+        if let Some(k) = around {
+            self.sel = [id].into();
+            self.add_path(self.playhead, k);
+            return;
+        }
         if let Some(a) = animated {
             self.show_animation(id, a);
         }

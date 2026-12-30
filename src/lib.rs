@@ -13,6 +13,7 @@ pub mod jobs;
 pub mod mem;
 pub mod model;
 pub mod platform;
+pub mod path;
 pub mod shape;
 pub mod srt;
 pub mod text;

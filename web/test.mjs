@@ -136,6 +136,10 @@ const text = clips(s, 'Video').find((c) => c.kind.Text);
 const shape = { kind: 'Star', points: 7, gradient: true, shadow: true, round: { value: 6 }, outline: { value: 5 }, width: { value: 150 }, height: { value: 120 } };
 const over = s.tracks.filter((t) => t.kind === 'Video').length;
 s.tracks.splice(over, 0, { ...s.tracks[0], id: 990001, name: 'Shapes', clips: [{ ...text, id: 990002, link: 0, name: 'Star', x: { value: -200 }, kind: { Shape: shape } }] });
+// A border around the title, with stars along it that have appeared by then.
+const thing = { what: { Shape: 'Star' }, count: 9, size: { value: 30 }, show_in: { kind: 'Pop', secs: 0.3, gap: 0.05, order: 'First' }, speed: 5 };
+const border = { route: { Around: { clip: text.id, gap: { value: 16 } } }, width: { value: 6 }, elements: [thing] };
+s.tracks.splice(over + 1, 0, { ...s.tracks[0], id: 990003, name: 'Paths', clips: [{ ...text, id: 990004, link: 0, name: 'Border', x: { value: 0 }, y: { value: 0 }, anim_in: undefined, kind: { Path: border } }] });
 fs.writeFileSync(at('hard.hexv'), JSON.stringify(s));
 await p.mouse.click(17, 15);
 await sleep(300);
@@ -166,7 +170,7 @@ p = await visit({ width: 1400, height: 860 });
 await sleep(1500);
 await p.screenshot({ path: at('back.png') });
 s = await state(p);
-check('work and media survive a reload', s && clips(s, 'Video').length === 4);
+check('work and media survive a reload', s && clips(s, 'Video').length === 5);
 await p.close();
 
 // -------------------------------------------------------------------- phone

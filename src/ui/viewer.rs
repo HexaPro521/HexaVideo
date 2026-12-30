@@ -93,6 +93,9 @@ impl App {
             }
             return;
         }
+        if self.tool != Tool::Path {
+            self.finish_pen();
+        }
         if self.playing.is_none() {
             self.handles(ui, r, k);
         }
@@ -104,6 +107,16 @@ impl App {
 
     fn handles(&mut self, ui: &mut egui::Ui, r: Rect, k: f32) {
         let resp = ui.interact(r, ui.scope_id().with("canvas"), Sense::click_and_drag());
+        if resp.clicked() || resp.drag_started() {
+            self.keys.sel = None;
+        }
+        if self.tool == Tool::Path {
+            return self.pen_ui(ui, &resp, r, k);
+        }
+        let (points, busy) = self.points_ui(ui, &resp, r, k);
+        if busy {
+            return;
+        }
         let to = |q: [f32; 2]| r.min + vec2(q[0], q[1]) * k;
         let inside = |b: &[Pos2; 4], q: Pos2| {
             let side = |a: Pos2, c: Pos2| (c.x - a.x) * (q.y - a.y) - (c.y - a.y) * (q.x - a.x);
@@ -111,7 +124,7 @@ impl App {
             s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0)
         };
         let sel = self.primary();
-        let on = sel.and_then(|id| self.boxes.iter().find(|b| b.0 == id)).map(|b| (b.0, b.1.map(to)));
+        let on = sel.filter(|_| !points).and_then(|id| self.boxes.iter().find(|b| b.0 == id)).map(|b| (b.0, b.1.map(to)));
         let rot = on.map(|(_, b)| {
             let top = b[0] + (b[1] - b[0]) / 2.0;
             let c = b[0] + (b[2] - b[0]) / 2.0;

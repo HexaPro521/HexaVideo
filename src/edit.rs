@@ -110,13 +110,9 @@ impl Project {
                 };
             }
             let left = &mut self.tracks[t].clips[i];
-            right.trans_in = None;
-            right.fade_in = 0;
-            right.anim_in = None;
+            right.cut_at_start();
             right.trim_head(at - left.start, fps);
-            left.trans_out = None;
-            left.fade_out = 0;
-            left.anim_out = None;
+            left.cut_at_end();
             left.trim_tail(at - left.end(), fps);
             made.insert(right.id);
             self.tracks[t].clips.insert(i + 1, right);
@@ -430,6 +426,7 @@ impl Project {
     pub fn paste(&mut self, items: &[Copied], at: i64) -> Selection {
         let Some(first) = items.iter().map(|c| c.clip.start).min() else { return Selection::new() };
         let mut links: HashMap<Id, Id> = HashMap::new();
+        let mut names: HashMap<Id, Id> = HashMap::new();
         let mut out = Selection::new();
         for it in items {
             let kind = if it.clip.kind.is_audio() { TrackKind::Audio } else { TrackKind::Video };
@@ -449,8 +446,15 @@ impl Project {
                 links.insert(old, c.link);
             }
             c.start = at + c.start - first;
+            names.insert(it.clip.id, c.id);
             out.insert(c.id);
             self.overwrite(track, c);
+        }
+        // A copied border belongs to the copy of its clip.
+        for id in &out {
+            if let Some(c) = self.clip_mut(*id) {
+                crate::path::rename(c, &names);
+            }
         }
         out
     }
