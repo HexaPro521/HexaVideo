@@ -15,6 +15,9 @@ Press F1 in the editor for the keyboard shortcuts.
 Right-click a clip and choose **Cut out silence** to remove its pauses of half a second or more. The picture linked to the
 sound is cut with it. The time closes up only where no other track has something there.
 
+Right-click music and choose **Quieter while others sound** to turn it down wherever a voice or another sound plays on the other
+tracks. This makes keyframes for the volume, which you can change afterwards.
+
 **Timeline > Markers and chapters...** names the markers and copies them as a list of chapters for video sites.
 
 ## Paths

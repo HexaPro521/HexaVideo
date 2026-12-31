@@ -292,6 +292,60 @@ impl Mixer {
     }
 }
 
+/// Volume keyframes that make a clip quieter by `by` dB while something sounds on the other tracks.
+/// `None` while a sound is still being prepared; the number says how often it gets quieter.
+pub fn duck(p: &Project, id: Id, by: f32) -> Option<(crate::model::Param, usize)> {
+    let (own, i) = p.locate(id)?;
+    let c = &p.tracks[own].clips[i];
+    let fps = p.fps.get();
+    let frames = |s: f64| (s * fps).round().max(1.0) as i64;
+    let mut loud = vec![];
+    for (n, t) in p.tracks.iter().enumerate() {
+        if n == own || t.kind != TrackKind::Audio || t.muted {
+            continue;
+        }
+        for x in t.clips.iter().filter(|x| x.enabled && x.start < c.end() && x.end() > c.start && (x.link == 0 || x.link != c.link)) {
+            let mut from = x.start;
+            for (a, b) in pauses(p, x)? {
+                loud.push((from, a));
+                from = b;
+            }
+            loud.push((from, x.end()));
+        }
+    }
+    loud.retain(|(a, b)| a < b && *a < c.end() && *b > c.start);
+    loud.sort();
+    // Not up and down again in every short pause.
+    let (down, up, near) = (frames(0.3), frames(0.6), frames(1.5));
+    let mut spans: Vec<(i64, i64)> = vec![];
+    for (a, b) in loud {
+        match spans.last_mut() {
+            Some(l) if a - l.1 < near => l.1 = l.1.max(b),
+            _ => spans.push((a, b)),
+        }
+    }
+    let usual = c.volume.max();
+    let low = (usual - by).max(-60.0);
+    let mut v = crate::model::Param { value: usual, keys: vec![] };
+    for (a, b) in &spans {
+        for (f, x) in [(a - down, usual), (*a, low), (*b, low), (b + up, usual)] {
+            v.keys.push(crate::model::Key { frame: f - c.start, value: x, ease: crate::model::Ease::InOut });
+        }
+    }
+    // Only what lies in the clip, with the right volume at both ends.
+    let (first, last) = (v.at(0.0), v.at(c.dur as f64));
+    let before = v.keys.iter().any(|k| k.frame < 0);
+    let after = v.keys.iter().any(|k| k.frame > c.dur);
+    v.keys.retain(|k| (0..=c.dur).contains(&k.frame));
+    if before && v.key_at(0).is_none() {
+        v.set_key(0, first);
+    }
+    if after && v.key_at(c.dur).is_none() {
+        v.set_key(c.dur, last);
+    }
+    Some((v, spans.len()))
+}
+
 /// Pauses of at least half a second in a sound clip, as frames of the timeline. A little of each
 /// pause stays, so that words are not cut off. `None` while the sound is still being prepared.
 pub fn pauses(p: &Project, c: &Clip) -> Option<Vec<(i64, i64)>> {

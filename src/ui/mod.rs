@@ -1373,6 +1373,9 @@ impl App {
         if item(any, "Cut out silence", "") {
             self.cut_silence();
         }
+        if item(any, "Quieter while others sound", "") {
+            self.duck();
+        }
         if item(any, "Normalize volume", "") {
             for i in self.linked() {
                 if let Some(d) = self.p.clip(i).filter(|c| c.kind.is_audio()).and_then(|c| audio::clip_peak_db(&self.p, c)) {
@@ -1382,6 +1385,31 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Lowers the selected sound, such as music, while something sounds on other tracks, such as a voice.
+    pub fn duck(&mut self) {
+        let sounds: Vec<Id> = self.linked().into_iter().filter(|i| self.p.clip(*i).is_some_and(|c| c.kind.is_audio())).collect();
+        let (mut times, mut waiting) = (0, false);
+        for id in &sounds {
+            match audio::duck(&self.p, *id, 12.0) {
+                None => waiting = true,
+                Some((_, 0)) => {}
+                Some((v, n)) => {
+                    times += n;
+                    if let Some(c) = self.p.clip_mut(*id) {
+                        c.volume = v;
+                    }
+                }
+            }
+        }
+        let say = match (sounds.is_empty(), waiting, times) {
+            (true, ..) => "Select the music first.".into(),
+            (_, true, _) => "The sound is still being prepared. Try again in a moment.".into(),
+            (_, _, 0) => "Nothing sounds on another track at the same time.".into(),
+            (_, _, n) => format!("Quieter in {n} place{}. The volume has keyframes that you can change.", if n == 1 { "" } else { "s" }),
+        };
+        self.toast = Some((say, false, Instant::now()));
     }
 
     /// Removes the pauses from the selected clips, and from the pictures linked to them.

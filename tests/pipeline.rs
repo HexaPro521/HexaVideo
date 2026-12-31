@@ -38,6 +38,40 @@ fn counter(d: &std::path::Path, rate: &str, codec: &str, name: &str) -> Media {
 }
 
 #[test]
+fn music_gets_quieter_under_a_voice() {
+    let d = dir("duck");
+    // The voice is heard from 1 to 3 and from 6 to 8 seconds.
+    let gate = "sine=440:r=48000:d=8,volume='if(between(t,1,3)+gte(t,6),1,0)':eval=frame";
+    let voice = make(&format!("-f|lavfi|-i|{gate}|-c:a|pcm_s16le"), &d.join("voice.wav"));
+    let music = make("-f|lavfi|-i|sine=200:r=48000:d=10|-c:a|pcm_s16le", &d.join("music.wav"));
+    let mut p = Project::default();
+    p.set_fps(Fps::new(30, 1));
+    let store = hexavideo::audio::Store::global();
+    store.wait(&voice.path, 1.0).unwrap();
+    store.wait(&music.path, 1.0).unwrap();
+    let (v, m) = (add(&mut p, voice), add(&mut p, music));
+    let v = *p.place_media(v, None, 0, false).first().unwrap();
+    let own = p.locate(v).unwrap().0;
+    let other = p.add_track(TrackKind::Audio);
+    let other = if other == own { own + 1 } else { other };
+    let m = *p.place_media(m, Some(other), 0, false).first().unwrap();
+    assert_ne!(p.locate(m).unwrap().0, p.locate(v).unwrap().0);
+    let (now, n) = hexavideo::audio::duck(&p, m, 12.0).unwrap();
+    assert_eq!(n, 2, "{now:?}");
+    for (second, want) in [(0.2, 0.0), (2.0, -12.0), (4.5, 0.0), (7.0, -12.0), (9.5, 0.0)] {
+        assert!((now.at(second * 30.0) - want).abs() < 0.1, "at {second}: {} instead of {want}", now.at(second * 30.0));
+    }
+    // Once more from the result changes nothing.
+    p.clip_mut(m).unwrap().volume = now.clone();
+    assert_eq!(hexavideo::audio::duck(&p, m, 12.0).unwrap().0.keys, now.keys);
+    // A clip that starts under the voice is quiet from the beginning.
+    p.clip_mut(m).unwrap().start = 60;
+    let (late, _) = hexavideo::audio::duck(&p, m, 12.0).unwrap();
+    assert!((late.at(0.0) + 12.0).abs() < 0.1 && late.keys.iter().all(|k| k.frame >= 0));
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
 fn pauses_are_cut_out_of_sound_and_picture() {
     let d = dir("pauses");
     // Loud, a pause with faint noise from 1 to 3, loud, and silence from 4 to 5.
